@@ -13849,7 +13849,7 @@ async function renderMercatelyCli(){
       <summary style="cursor:pointer;font-size:13px;font-weight:600"><i class="ti ti-user-check" style="margin-right:6px;color:var(--brown)"></i>Agentes de Mercately → asesora de la app
         ${sinMapa?`<span style="color:#b45309;font-weight:500"> · ${sinMapa} sin asignar</span>`:''}</summary>
       <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Solo se usa para las clientas que <b>no</b> están en Contifico (o no tienen categoría): ahí la asesora sale del agente de Mercately. Aquí se dice qué agente es qué asesora. Las sugerencias salen del nombre; revísalas y guarda.
-        ${ag.sin_agente?`<br><b>${ag.sin_agente.toLocaleString('en-US')}</b> clientas no tienen agente en Mercately: salen como "Sin asesora".`:''}</div>
+        <br>Las clientas <b>sin agente</b> en Mercately no se traen a la app (son registros basura).</div>
       <table style="width:100%;border-collapse:collapse;font-size:12px">
         ${ag.agentes.map(a=>`<tr style="border-top:0.5px solid var(--border)">
           <td style="padding:6px 8px"><b>${esc(a.nombre)}</b><div style="font-size:10px;color:var(--muted)">${esc(a.email)}</div></td>
@@ -13887,7 +13887,7 @@ async function renderMercatelyCli(){
       <div style="font-size:16px;font-weight:600"><i class="ti ti-brand-whatsapp" style="margin-right:8px;color:var(--brown)"></i>Clientas de Mercately
         <span style="font-size:12px;font-weight:400;color:var(--muted)">· ${res.total.toLocaleString('en-US')}</span></div>
       <div style="display:flex;align-items:center;gap:10px">
-        <span style="font-size:11px;color:var(--muted)">${sync.enCurso?`<b style="color:var(--brown)">sincronizando · página ${sync.pagina} de ${sync.paginas||'?'} · ${(sync.guardadas||0).toLocaleString('en-US')} clientas</b>`:'Actualizado '+esc(fecha)}${sync.error&&!sync.enCurso?' · <span style="color:#b91c1c">'+esc(sync.error)+'</span>':''}</span>
+        <span style="font-size:11px;color:var(--muted)">${sync.enCurso?`<b style="color:var(--brown)">sincronizando · página ${sync.pagina} de ${sync.paginas||'?'} · ${(sync.guardadas||0).toLocaleString('en-US')} clientas · ${(sync.descartadas||0).toLocaleString('en-US')} sin agente ignoradas</b>`:'Actualizado '+esc(fecha)}${sync.error&&!sync.enCurso?' · <span style="color:#b91c1c">'+esc(sync.error)+'</span>':''}</span>
         ${esAdmin?`<button onclick="mcySincronizar()" ${sync.enCurso?'disabled':''} style="padding:7px 13px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer;opacity:${sync.enCurso?0.5:1}"><i class="ti ti-refresh" style="margin-right:4px"></i>Sincronizar ahora</button>`:''}
       </div>
     </div>
@@ -13957,7 +13957,7 @@ async function mcyCargarLista(res){
 }
 
 async function mcySincronizar(){
-  if(!confirm('¿Traer ahora todas las clientas de Mercately?\n\nSon unas 15.000: tarda varios minutos. Solo se lee Mercately, no se cambia nada allá.')) return;
+  if(!confirm('¿Traer ahora todas las clientas de Mercately?\n\nTarda varios minutos. Las que no tienen agente asignado se ignoran (y se quitan de la app si ya estaban). Solo se lee Mercately, no se cambia nada allá.')) return;
   try{ await fetch('/api/mercately/sync', { method:'POST' }); }catch(e){}
   setTimeout(renderMercatelyCli, 1500);
 }

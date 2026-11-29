@@ -2542,7 +2542,7 @@ function provinciaMcy(c){
 }
 async function sincronizarMercately(){
   if (MCY_SYNC.enCurso) return;
-  MCY_SYNC = { enCurso:true, pagina:0, paginas:0, guardadas:0, inicio:new Date().toISOString(), fin:null, error:null };
+  MCY_SYNC = { enCurso:true, pagina:0, paginas:0, guardadas:0, descartadas:0, inicio:new Date().toISOString(), fin:null, error:null };
   try {
     // Agentes: se guarda la lista y se proponen solos los que coinciden por nombre
     try {
@@ -2561,6 +2561,9 @@ async function sincronizarMercately(){
       const lista = d.customers || [];
       for (const c of lista) {
         if (!c || !c.id) continue;
+        // Sin agente asignado en Mercately = registro basura (no se puede borrar allá):
+        // no se trae a la app.
+        if (!c.agent || c.agent.id == null || String(c.agent.id).trim() === '') { MCY_SYNC.descartadas++; continue; }
         const pv = provinciaMcy(c);
         const nombre = (String(c.first_name||'') + ' ' + String(c.last_name||'')).replace(/\s+/g,' ').trim() || c.whatsapp_name || '—';
         await pool.query(`
@@ -2580,8 +2583,12 @@ async function sincronizarMercately(){
       pagina++;
       await new Promise(x => setTimeout(x, 250));     // respiro entre páginas
     }
+    // Sync completa: se quitan de la app las que quedaron sin agente (de antes, o a las
+    // que les sacaron el agente en Mercately). En Mercately no se toca nada.
+    const del = await pool.query(`DELETE FROM mercately_clientes WHERE agent_id IS NULL OR TRIM(agent_id) = ''`);
+    MCY_SYNC.borradas = del.rowCount || 0;
     await setConfigApp('mercately_ultima_sync', new Date().toISOString());
-    console.log(`✓ Mercately: ${MCY_SYNC.guardadas} clientas en ${MCY_SYNC.paginas} páginas`);
+    console.log(`✓ Mercately: ${MCY_SYNC.guardadas} clientas en ${MCY_SYNC.paginas} páginas · ${MCY_SYNC.descartadas} sin agente ignoradas · ${MCY_SYNC.borradas} quitadas`);
   } catch(e) {
     // Lo ya guardado se queda (son las mismas clientas, actualizadas); nada se borra
     MCY_SYNC.error = e.message; console.error('Mercately sync:', e.message);
@@ -11454,7 +11461,8 @@ function metricasImportacion(r){
       LEFT JOIN LATERAL (
         SELECT p.id, p.categoria, p.nombre FROM contifico_tel t JOIN contifico_personas p ON p.id = t.persona_id
          WHERE mc.tel_norm <> '' AND t.tel_norm = mc.tel_norm
-         ORDER BY (p.categoria IS NULL), p.sincronizado_at DESC LIMIT 1) ct ON true)`;
+         ORDER BY (p.categoria IS NULL), p.sincronizado_at DESC LIMIT 1) ct ON true
+      WHERE mc.agent_id IS NOT NULL AND TRIM(mc.agent_id) <> '')`;
     return { sql, params: [JSON.stringify(mapaCat), JSON.stringify(mapaAg)] };
   }
   // Filtro de "solo las mías" para una asesora, comparando sin tildes ni mayúsculas
