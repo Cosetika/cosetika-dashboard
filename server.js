@@ -2587,12 +2587,66 @@ async function sincronizarMercately(){
     MCY_SYNC.error = e.message; console.error('Mercately sync:', e.message);
   } finally { MCY_SYNC.enCurso = false; MCY_SYNC.fin = new Date().toISOString(); }
 }
-// Una vez al día, 07:00 Ecuador
+// ─── CONTIFICO: fichas de clientas por API, para cruzar con Mercately ─────────────
+// Mercately tiene la asignación desactualizada; Contifico, la buena. Se leen todas las
+// fichas de Contifico (nombre, teléfonos, categoría) y se cruzan por TELÉFONO con las de
+// Mercately. La asesora sale de la categoría ("Ase. DanielaV" → Daniela), con el mismo
+// mapa que usan CXC y Asignación. La API de Contifico NO entrega la vendedora de la
+// ficha, así que la categoría es la única fuente posible (y es la que se actualizó).
+let CTF_PERS_SYNC = { enCurso:false, paginas:0, guardadas:0, inicio:null, fin:null, error:null };
+// Todos los teléfonos que haya en un texto libre ("0991234567 / 022345678 - 0987…")
+function telefonosDe(texto){
+  const out = new Set();
+  String(texto||'').split(/[\/,;|]|\s+-\s+|\s+y\s+|\s{2,}/i).forEach(trozo => {
+    const dig = trozo.replace(/\D/g,'');
+    if (!dig) return;
+    // Un solo número (hasta +593 + 9 dígitos): normalizar entero
+    if (dig.length <= 13) { const n = telNorm(trozo); if (n) out.add(n); return; }
+    // Varios números separados solo por espacios: cada pedazo por separado
+    trozo.split(/\s+/).forEach(p => { const n = telNorm(p); if (n) out.add(n); });
+  });
+  return [...out];
+}
+async function sincronizarPersonasContifico(){
+  if (CTF_PERS_SYNC.enCurso) return;
+  CTF_PERS_SYNC = { enCurso:true, paginas:0, guardadas:0, inicio:new Date().toISOString(), fin:null, error:null };
+  try {
+    let url = 'https://api.contifico.com/sistema/api/v2/persona/?page_size=100';
+    const vistas = [];
+    while (url && CTF_PERS_SYNC.paginas < 600) {
+      const d = await paginaContifico(url);            // reintenta; si cae, error (no a medias)
+      const lista = Array.isArray(d) ? d : (d.results || []);
+      for (const p of lista) {
+        if (!p || !p.id) continue;
+        if (p.es_cliente === false) continue;
+        const ident = String(p.ruc || p.cedula || '').replace(/\D/g,'').substring(0,20);
+        await pool.query(`INSERT INTO contifico_personas (id, ident, nombre, telefonos, categoria, sincronizado_at)
+          VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT (id) DO UPDATE SET ident=$2, nombre=$3, telefonos=$4, categoria=$5, sincronizado_at=NOW()`,
+          [String(p.id).substring(0,40), ident, String(p.razon_social || p.nombre_comercial || '').substring(0,300),
+           String(p.telefonos || '').substring(0,300), String(p.categoria_nombre || '').trim().substring(0,120) || null]);
+        await pool.query('DELETE FROM contifico_tel WHERE persona_id=$1', [String(p.id)]);
+        for (const t of telefonosDe(p.telefonos)) {
+          await pool.query('INSERT INTO contifico_tel (tel_norm, persona_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [t, String(p.id)]);
+        }
+        vistas.push(String(p.id));
+        CTF_PERS_SYNC.guardadas++;
+      }
+      url = Array.isArray(d) ? null : (d.next || null);
+      CTF_PERS_SYNC.paginas++;
+    }
+    await setConfigApp('contifico_personas_ultima_sync', new Date().toISOString());
+    console.log(`✓ Contifico personas: ${CTF_PERS_SYNC.guardadas} fichas`);
+  } catch(e) { CTF_PERS_SYNC.error = e.message; console.error('Contifico personas:', e.message); }
+  finally { CTF_PERS_SYNC.enCurso = false; CTF_PERS_SYNC.fin = new Date().toISOString(); }
+}
+
+// Una vez al día, 07:00 Ecuador: primero Contifico (asignación buena), luego Mercately
 let MCY_ULTIMO_DIA = null;
 setInterval(() => {
   const n = nowEC(); const dia = n.toDateString();
   if (MCY_ULTIMO_DIA !== dia && n.getHours() === 7 && process.env.MERCATELY_API_KEY) {
-    MCY_ULTIMO_DIA = dia; sincronizarMercately().catch(e => console.error(e));
+    MCY_ULTIMO_DIA = dia;
+    sincronizarPersonasContifico().catch(e => console.error(e)).then(() => sincronizarMercately()).catch(e => console.error(e));
   }
 }, 5 * 60 * 1000);
 
@@ -4095,6 +4149,19 @@ async function initDB() {
       CREATE INDEX IF NOT EXISTS idx_mcy_agente ON mercately_clientes(agent_id);
       CREATE INDEX IF NOT EXISTS idx_mcy_prov ON mercately_clientes(provincia);
       CREATE INDEX IF NOT EXISTS idx_mcy_tel ON mercately_clientes(tel_norm);
+      -- Fichas de clientas de Contifico, leídas por API (la asignación actualizada vive
+      -- ahí: la categoría "Ase. …" de cada ficha). Una ficha puede tener varios teléfonos.
+      CREATE TABLE IF NOT EXISTS contifico_personas (
+        id VARCHAR(40) PRIMARY KEY, ident VARCHAR(20), nombre VARCHAR(300),
+        telefonos VARCHAR(300), categoria VARCHAR(120), sincronizado_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS contifico_tel (
+        tel_norm VARCHAR(20) NOT NULL, persona_id VARCHAR(40) NOT NULL,
+        PRIMARY KEY (tel_norm, persona_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ctel ON contifico_tel(tel_norm);
+      CREATE OR REPLACE FUNCTION unaccent_simple(t text) RETURNS text AS $f$
+        SELECT translate(COALESCE(t,''), 'áéíóúÁÉÍÓÚñÑüÜ', 'aeiouAEIOUnNuU') $f$ LANGUAGE sql IMMUTABLE;
     `);
     const usuarios = [
       { nombre: 'Fernando Espíndola', usuario: 'Fernando', password: '1234', rol: 'admin', modulos: 'ventas,visitas,kpis,inventario,config' },
@@ -11361,17 +11428,41 @@ function metricasImportacion(r){
   async function mcyMapaAgentes(){
     try { return JSON.parse(await getConfigApp('mercately_agentes', '{}')) || {}; } catch(e) { return {}; }
   }
-  // Qué agentes puede ver quien consulta: todos (admin, jefa, administrativo o permiso
-  // "ver todas las clientes") o solo los que corresponden a ella.
+  // Quién ve todo (admin, jefa, administrativo o permiso "ver todas las clientes") y,
+  // si no, cuál es su nombre para filtrar solo sus clientas.
   async function mcyAlcance(req){
     const s = req.sesion || {};
     const mods = await modulosDe(s.id);
     if (['admin','jefa_ventas','administrativo'].includes(s.rol) || mods.includes('ver_clientes_todas')) return { todo:true };
-    const mapa = await mcyMapaAgentes();
-    const nz = x => String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
-    const mios = Object.entries(mapa).filter(([,n]) => nz(n) === nz(s.nombre)).map(([id]) => id);
-    return { todo:false, agentes: mios };
+    return { todo:false, nombre: s.nombre || '' };
   }
+  // Base de consulta: cada clienta de Mercately con su asesora resuelta.
+  //   1) Si su teléfono está en una ficha de Contifico con categoría de asesora → esa
+  //      (es la asignación actualizada).
+  //   2) Si no, el agente asignado en Mercately, si está enlazado a una asesora.
+  //   3) Si no, "Sin asesora".
+  async function mcyBaseSQL(){
+    const mapaCat = await mapaCategorias();                 // { "ASE. DANIELAV": "Daniela Villegas" }
+    const mapaAg  = await mcyMapaAgentes();                 // { "40235": "Daniela Villegas" }
+    const sql = `WITH base AS (
+      SELECT mc.*, ct.categoria AS cat_ctf, ct.nombre AS nombre_ctf,
+        COALESCE($1::jsonb ->> UPPER(TRIM(ct.categoria)), $2::jsonb ->> mc.agent_id, 'Sin asesora') AS asesora,
+        CASE WHEN $1::jsonb ->> UPPER(TRIM(ct.categoria)) IS NOT NULL THEN 'contifico'
+             WHEN $2::jsonb ->> mc.agent_id IS NOT NULL THEN 'mercately' END AS fuente_asesora,
+        (ct.id IS NOT NULL) AS en_contifico
+      FROM mercately_clientes mc
+      LEFT JOIN LATERAL (
+        SELECT p.id, p.categoria, p.nombre FROM contifico_tel t JOIN contifico_personas p ON p.id = t.persona_id
+         WHERE mc.tel_norm <> '' AND t.tel_norm = mc.tel_norm
+         ORDER BY (p.categoria IS NULL), p.sincronizado_at DESC LIMIT 1) ct ON true)`;
+    return { sql, params: [JSON.stringify(mapaCat), JSON.stringify(mapaAg)] };
+  }
+  // Filtro de "solo las mías" para una asesora, comparando sin tildes ni mayúsculas
+  const mcyFiltroAsesora = (alc, params, cond) => {
+    if (alc.todo) return;
+    params.push(alc.nombre);
+    cond.push(`UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($${params.length}))`);
+  };
 
   if (urlPath === '/api/mercately/estado' && req.method === 'GET') {
     res.writeHead(200,{'Content-Type':'application/json'});
@@ -11427,24 +11518,29 @@ function metricasImportacion(r){
   if (urlPath === '/api/mercately/resumen' && req.method === 'GET') {
     try {
       const alc = await mcyAlcance(req);
-      const mapa = await mcyMapaAgentes();
-      const r = await pool.query(`SELECT COALESCE(provincia,'SIN PROVINCIA') AS provincia, COALESCE(agent_id,'') AS agente,
-                                         COUNT(*)::int AS n FROM mercately_clientes GROUP BY 1,2`);
+      const b = await mcyBaseSQL();
+      const cond = [], par = b.params.slice();
+      mcyFiltroAsesora(alc, par, cond);
+      const r = await pool.query(`${b.sql}
+        SELECT COALESCE(provincia,'SIN PROVINCIA') AS provincia, asesora, fuente_asesora AS fuente, en_contifico, COUNT(*)::int AS n
+          FROM base ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''} GROUP BY 1,2,3,4`, par);
       const SIN = 'Sin asesora';
-      const matriz = {}, porAsesora = {}, porProvincia = {};
+      const matriz = {}, porAsesora = {}, porProvincia = {}, fuentes = { contifico:0, mercately:0, ninguna:0 };
+      let enContifico = 0;
       r.rows.forEach(x => {
-        if (!alc.todo && !alc.agentes.includes(x.agente)) return;
-        const a = mapa[x.agente] || SIN;
-        matriz[x.provincia + '|' + a] = (matriz[x.provincia + '|' + a] || 0) + x.n;
-        porAsesora[a] = (porAsesora[a] || 0) + x.n;
+        matriz[x.provincia + '|' + x.asesora] = (matriz[x.provincia + '|' + x.asesora] || 0) + x.n;
+        porAsesora[x.asesora] = (porAsesora[x.asesora] || 0) + x.n;
         porProvincia[x.provincia] = (porProvincia[x.provincia] || 0) + x.n;
+        fuentes[x.fuente || 'ninguna'] += x.n;
+        if (x.en_contifico) enContifico += x.n;
       });
       const asesoras = Object.keys(porAsesora).sort((a,b) => (a===SIN) - (b===SIN) || porAsesora[b] - porAsesora[a]);
       const provincias = Object.keys(porProvincia).sort((a,b) => (a==='SIN PROVINCIA') - (b==='SIN PROVINCIA') || porProvincia[b] - porProvincia[a]);
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, todo: alc.todo, asesoras, provincias, matriz, porAsesora, porProvincia,
-        total: Object.values(porAsesora).reduce((a,b)=>a+b,0),
-        ultima: await getConfigApp('mercately_ultima_sync', null), sync: MCY_SYNC }));
+        total: Object.values(porAsesora).reduce((a,b)=>a+b,0), fuentes, en_contifico: enContifico,
+        ultima: await getConfigApp('mercately_ultima_sync', null), sync: MCY_SYNC,
+        ctf: { ultima: await getConfigApp('contifico_personas_ultima_sync', null), sync: CTF_PERS_SYNC } }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
@@ -11453,33 +11549,38 @@ function metricasImportacion(r){
   if (urlPath === '/api/mercately/clientes' && req.method === 'GET') {
     try {
       const alc = await mcyAlcance(req);
-      const mapa = await mcyMapaAgentes();
+      const b = await mcyBaseSQL();
       const q = urlObj.searchParams;
-      const cond = [], par = [];
-      const add = (sql, v) => { par.push(v); cond.push(sql.replace('?', '$' + par.length)); };
-      if (!alc.todo) add('agent_id = ANY(?)', alc.agentes.length ? alc.agentes : ['__ninguno__']);
-      const ase = q.get('asesora');
-      if (ase === 'Sin asesora') add('(agent_id IS NULL OR NOT (agent_id = ANY(?)))', Object.keys(mapa).length ? Object.keys(mapa) : ['__ninguno__']);
-      else if (ase) add('agent_id = ANY(?)', Object.entries(mapa).filter(([,n]) => n === ase).map(([id]) => id).concat(['__ninguno__']));
+      const cond = [], par = b.params.slice();
+      const add = (sqlc, v) => { par.push(v); cond.push(sqlc.replace('?', '$' + par.length)); };
+      mcyFiltroAsesora(alc, par, cond);
+      if (q.get('asesora')) add('asesora = ?', q.get('asesora'));
       if (q.get('provincia')) {
         if (q.get('provincia') === 'SIN PROVINCIA') cond.push('provincia IS NULL'); else add('provincia = ?', q.get('provincia'));
       }
       if (q.get('ciudad')) add('UPPER(ciudad) = UPPER(?)', q.get('ciudad'));
       if (q.get('q')) {
-        const t = '%' + q.get('q').trim() + '%'; const tn = telNorm(q.get('q'));
-        par.push(t); const i = par.length;
-        cond.push(`(nombre ILIKE $${i} OR email ILIKE $${i} OR id_number ILIKE $${i}` + (tn ? ` OR tel_norm LIKE '%${tn.replace(/\D/g,'')}%'` : '') + ')');
+        par.push('%' + q.get('q').trim() + '%'); const k = par.length;
+        const tn = telNorm(q.get('q')).replace(/\D/g,'');
+        cond.push(`(nombre ILIKE $${k} OR email ILIKE $${k} OR id_number ILIKE $${k} OR nombre_ctf ILIKE $${k}` + (tn ? ` OR tel_norm LIKE '%${tn}%'` : '') + ')');
       }
       const where = cond.length ? 'WHERE ' + cond.join(' AND ') : '';
       const pagina = Math.max(1, parseInt(q.get('page')) || 1);
-      const total = (await pool.query(`SELECT COUNT(*)::int n FROM mercately_clientes ${where}`, par)).rows[0].n;
-      const r = await pool.query(`SELECT id, nombre, telefono, email, ciudad, provincia, prov_fuente, etiquetas, agent_id,
-          ultima_interaccion FROM mercately_clientes ${where}
+      const total = (await pool.query(`${b.sql} SELECT COUNT(*)::int n FROM base ${where}`, par)).rows[0].n;
+      const r = await pool.query(`${b.sql} SELECT id, nombre, nombre_ctf, telefono, email, ciudad, provincia, prov_fuente,
+          etiquetas, asesora, fuente_asesora, cat_ctf, ultima_interaccion FROM base ${where}
           ORDER BY provincia NULLS LAST, ciudad NULLS LAST, nombre LIMIT 100 OFFSET ${(pagina - 1) * 100}`, par);
       res.writeHead(200,{'Content-Type':'application/json'});
-      res.end(JSON.stringify({ ok:true, total, pagina, paginas: Math.ceil(total / 100),
-        clientes: r.rows.map(x => ({ ...x, asesora: mapa[x.agent_id] || '' })) }));
+      res.end(JSON.stringify({ ok:true, total, pagina, paginas: Math.ceil(total / 100), clientes: r.rows }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Sincronizar las fichas de Contifico (la asignación buena)
+  if (urlPath === '/api/mercately/sync-contifico' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    sincronizarPersonasContifico().catch(e => console.error(e));
+    res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
     return;
   }
 

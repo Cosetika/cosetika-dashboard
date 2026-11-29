@@ -13787,8 +13787,9 @@ async function actualizarCxc(btn){
 }
 
 // ─── CLIENTES → MERCATELY ───────────────────────────────────────────────────────
-// Todas las clientas de Mercately, por provincia y por asesora (la asesora sale del
-// AGENTE asignado en Mercately). Cada asesora ve las suyas; admin y quien tenga el
+// Todas las clientas de Mercately, por provincia y por asesora. La asesora sale de
+// CONTIFICO (categoría de la ficha cuyo teléfono coincide); si la clienta no está en
+// Contifico, del AGENTE de Mercately. Cada asesora ve las suyas; admin y quien tenga el
 // permiso "Ver todas las clientes", todas.
 function navGoMercately(){
   navSetMod('mercately_cli');
@@ -13819,6 +13820,26 @@ async function renderMercatelyCli(){
   const fecha = res.ultima ? new Date(res.ultima).toLocaleString('es-EC',{timeZone:'America/Guayaquil',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : 'nunca';
   const sync = res.sync || {};
   const F = window._mcyF;
+  const ctf = res.ctf || {}, cs = ctf.sync || {};
+  const fechaCtf = ctf.ultima ? new Date(ctf.ultima).toLocaleString('es-EC',{timeZone:'America/Guayaquil',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : 'nunca';
+  const fu = res.fuentes || {};
+  const pct = n => res.total ? Math.round(n*100/res.total)+'%' : '0%';
+  const cardCtf = res.total ? `<div class="card" style="margin-bottom:12px;padding:12px 14px">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+      <div style="font-size:13px;font-weight:600"><i class="ti ti-link" style="margin-right:6px;color:var(--brown)"></i>Asesora según Contifico (match por teléfono)</div>
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font-size:11px;color:var(--muted)">${cs.enCurso?`<b style="color:var(--brown)">leyendo Contifico · ${cs.paginas||0} páginas · ${(cs.guardadas||0).toLocaleString('en-US')} fichas</b>`:'Contifico leído '+esc(fechaCtf)}${cs.error&&!cs.enCurso?' · <span style="color:#b91c1c">'+esc(cs.error)+'</span>':''}</span>
+        ${esAdmin?`<button onclick="mcySincronizarCtf()" ${cs.enCurso?'disabled':''} style="padding:7px 13px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer;opacity:${cs.enCurso?0.5:1}"><i class="ti ti-refresh" style="margin-right:4px"></i>Sincronizar Contifico</button>`:''}
+      </div>
+    </div>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:12px">
+      <span><b>${(res.en_contifico||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">emparejadas con Contifico (${pct(res.en_contifico||0)})</span></span>
+      <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#16a34a;margin-right:5px"></span><b>${(fu.contifico||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">asesora de Contifico</span></span>
+      <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#d97706;margin-right:5px"></span><b>${(fu.mercately||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">por agente de Mercately (no están en Contifico o sin categoría)</span></span>
+      <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#9ca3af;margin-right:5px"></span><b>${(fu.ninguna||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">sin asesora</span></span>
+    </div>
+    ${!ctf.ultima && !cs.enCurso ? `<div style="font-size:11px;color:#b45309;margin-top:8px">Todavía no se han leído las fichas de Contifico: por ahora todo sale del agente de Mercately.${esAdmin?' Pulsa <b>Sincronizar Contifico</b>.':''}</div>`:''}
+  </div>` : '';
 
   // Mapa de agentes (solo admin): sin esto nadie "es dueña" de ninguna clienta
   let cardAgentes = '';
@@ -13827,7 +13848,7 @@ async function renderMercatelyCli(){
     cardAgentes = `<details class="card" style="margin-bottom:12px" ${sinMapa||window._mcyAgAbierto?'open':''} ontoggle="window._mcyAgAbierto=this.open">
       <summary style="cursor:pointer;font-size:13px;font-weight:600"><i class="ti ti-user-check" style="margin-right:6px;color:var(--brown)"></i>Agentes de Mercately → asesora de la app
         ${sinMapa?`<span style="color:#b45309;font-weight:500"> · ${sinMapa} sin asignar</span>`:''}</summary>
-      <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Cada clienta es de la asesora que tenga como agente en Mercately. Aquí se dice qué agente es qué asesora. Las sugerencias salen del nombre; revísalas y guarda.
+      <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Solo se usa para las clientas que <b>no</b> están en Contifico (o no tienen categoría): ahí la asesora sale del agente de Mercately. Aquí se dice qué agente es qué asesora. Las sugerencias salen del nombre; revísalas y guarda.
         ${ag.sin_agente?`<br><b>${ag.sin_agente.toLocaleString('en-US')}</b> clientas no tienen agente en Mercately: salen como "Sin asesora".`:''}</div>
       <table style="width:100%;border-collapse:collapse;font-size:12px">
         ${ag.agentes.map(a=>`<tr style="border-top:0.5px solid var(--border)">
@@ -13871,11 +13892,12 @@ async function renderMercatelyCli(){
       </div>
     </div>
     ${res.total===0 && !sync.enCurso ? '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">Todavía no se han traído las clientas de Mercately.'+(esAdmin?' Pulsa <b>Sincronizar ahora</b>: tarda unos minutos (son ~15.000).':'')+'</div>' : ''}
+    ${cardCtf}
     ${cardAgentes}
     ${res.total ? matriz : ''}
     <div id="mcy-lista"></div>`;
   clearTimeout(window._mcyTimer);
-  if(sync.enCurso) window._mcyTimer = setTimeout(()=>{ if(modActual==='mercately_cli') renderMercatelyCli(); }, 6000);
+  if(sync.enCurso || cs.enCurso) window._mcyTimer = setTimeout(()=>{ if(modActual==='mercately_cli') renderMercatelyCli(); }, 6000);
   if(res.total) mcyCargarLista(res);
 }
 
@@ -13920,11 +13942,11 @@ async function mcyCargarLista(res){
         <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Asesora</th>
         <th style="padding:7px 14px;text-align:right;font-size:10px;color:var(--muted);text-transform:uppercase">Último chat</th></tr></thead>
       <tbody>${d.clientes.map((x,i)=>`<tr style="border-top:0.5px solid var(--border);background:${i%2?'#f6f3ef':'white'}">
-        <td style="padding:7px 14px;font-weight:500">${esc(x.nombre)}</td>
+        <td style="padding:7px 14px;font-weight:500">${esc(x.nombre)}${x.nombre_ctf&&String(x.nombre_ctf).trim().toUpperCase()!==String(x.nombre||'').trim().toUpperCase()?`<div style="font-size:10px;color:var(--muted);font-weight:400">Contifico: ${esc(x.nombre_ctf)}</div>`:''}</td>
         <td style="padding:7px 10px;color:var(--muted);white-space:nowrap">${esc(x.telefono)}</td>
         <td style="padding:7px 10px">${esc(x.ciudad)||'<span style="color:#d6d0c8">—</span>'}</td>
         <td style="padding:7px 10px">${x.provincia?esc(x.provincia)+(x.prov_fuente&&x.prov_fuente!=='etiqueta'?`<span title="Deducida de ${esc(x.prov_fuente)}, no de la etiqueta de Mercately" style="font-size:9px;color:var(--muted);margin-left:4px">(${esc(x.prov_fuente)})</span>`:''):'<span style="color:#d6d0c8">—</span>'}</td>
-        <td style="padding:7px 10px">${x.asesora?esc(corto(x.asesora)):'<span style="color:#9ca3af">sin asesora</span>'}</td>
+        <td style="padding:7px 10px;white-space:nowrap">${x.asesora&&x.asesora!=='Sin asesora'?`<span title="${x.fuente_asesora==='contifico'?'De Contifico (categoría '+esc(x.cat_ctf)+')':'Del agente de Mercately'}" style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:${x.fuente_asesora==='contifico'?'#16a34a':'#d97706'}"></span>`+esc(corto(x.asesora)):'<span style="color:#9ca3af">sin asesora</span>'}</td>
         <td style="padding:7px 14px;text-align:right;color:var(--muted);white-space:nowrap">${hace(x.ultima_interaccion)}</td></tr>`).join('')}</tbody>
     </table></div>
     ${d.paginas>1?`<div style="display:flex;justify-content:center;align-items:center;gap:10px;padding:10px;border-top:1px solid var(--border);font-size:12px">
@@ -13937,6 +13959,12 @@ async function mcyCargarLista(res){
 async function mcySincronizar(){
   if(!confirm('¿Traer ahora todas las clientas de Mercately?\n\nSon unas 15.000: tarda varios minutos. Solo se lee Mercately, no se cambia nada allá.')) return;
   try{ await fetch('/api/mercately/sync', { method:'POST' }); }catch(e){}
+  setTimeout(renderMercatelyCli, 1500);
+}
+
+async function mcySincronizarCtf(){
+  if(!confirm('¿Leer ahora todas las fichas de clientes de Contifico (nombre, teléfono y categoría)?\n\nSolo se lee Contifico, no se cambia nada allá. Tarda unos minutos.')) return;
+  try{ await fetch('/api/mercately/sync-contifico', { method:'POST' }); }catch(e){}
   setTimeout(renderMercatelyCli, 1500);
 }
 
