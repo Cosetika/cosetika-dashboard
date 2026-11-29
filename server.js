@@ -97,6 +97,8 @@ const pool = new Pool({
 let cache = { documentos: [], ultima_sync: null, sincronizando: false };
 
 // ─── CATÁLOGO PRODUCTOS ───────────────────────────────────────
+// Estado de la conexión con Contifico (se declara arriba: la usa el catálogo al arrancar)
+let CONTIFICO_ESTADO = { ultimo_ok: null, ultimo_error: null, error: null, http: null };
 let catalogoProductos = {};
 // Decimales con los que Contifico está configurado para los precios de venta.
 // Se cambió de 3 a 2 en agosto 2026; si vuelve a cambiar, se ajusta con la variable
@@ -136,9 +138,9 @@ async function sincronizarCatalogo() {
     let nextUrl = 'https://api.contifico.com/sistema/api/v2/producto/?page_size=100';
     let paginas = 0;
     while (nextUrl && paginas < 50) {
-      const resp = await fetch(nextUrl, { headers: { 'Authorization': API_KEY, 'Accept': 'application/json' } });
-      if (!resp.ok) break;
-      const data = await resp.json();
+      // Una página que falla hace fallar todo: un catálogo a medias dejaría productos
+      // fuera de las prefacturas y de bodegas. Se conserva el catálogo anterior.
+      const data = await paginaContifico(nextUrl);
       (data.results || []).forEach(p => {
         if (p.id) nuevosCatalogo[p.id] = {
           nombre: (p.nombre || '').trim(),
@@ -193,6 +195,36 @@ sincronizarCatalogo().catch(e => console.error(e));
 setInterval(() => sincronizarCatalogo().catch(e => console.error(e)), 24 * 60 * 60 * 1000);
 
 // ─── GENERADOR DATA.JSON ──────────────────────────────────────
+// ─── CONTIFICO CAÍDO: nunca usar datos a medias ─────────────────────────────────
+// Antes, si Contifico no respondía, el bucle de páginas hacía `break` en silencio y
+// devolvía lo que alcanzó a leer (o nada). Ese resultado vacío REEMPLAZABA las ventas
+// del mes en la app, y la regeneración nocturna podía guardar un histórico vacío encima
+// del bueno. Ahora cada página se reintenta y, si Contifico sigue sin responder, se
+// lanza un error: quien llama conserva lo que ya tenía en vez de pisarlo.
+async function paginaContifico(url){
+  let resp = null, err = null;
+  for (let intento = 0; intento < 3; intento++) {
+    if (intento) await new Promise(r => setTimeout(r, [0, 2000, 6000][intento]));
+    try {
+      resp = await fetch(url, { headers: { 'Authorization': API_KEY, 'Accept': 'application/json' } });
+      if (resp.ok) {
+        const data = await resp.json();
+        CONTIFICO_ESTADO.ultimo_ok = new Date().toISOString();
+        CONTIFICO_ESTADO.error = null; CONTIFICO_ESTADO.http = resp.status;
+        return data;
+      }
+      if (resp.status === 401 || resp.status === 403) break;   // clave rechazada: reintentar no sirve
+    } catch(e) { err = e; resp = null; }
+  }
+  const http = resp ? resp.status : 0;
+  const msg = http === 401 || http === 403
+    ? 'Contifico rechazó la API key (HTTP ' + http + ')'
+    : 'Contifico no responde' + (http ? ' (HTTP ' + http + ')' : (err ? ' (' + err.message + ')' : ''));
+  CONTIFICO_ESTADO.ultimo_error = new Date().toISOString();
+  CONTIFICO_ESTADO.error = msg; CONTIFICO_ESTADO.http = http;
+  throw new Error(msg);
+}
+
 async function generarDataJson(fi, ff) {
   const vendedores = {};
   // Reasignaciones manuales: el cliente (todo su historial) se agrupa bajo la vendedora destino
@@ -207,9 +239,8 @@ async function generarDataJson(fi, ff) {
   let paginas = 0;
   let duplicadosOmitidos = 0;
   while (nextUrl && paginas < 500) {
-    const resp = await fetch(nextUrl, { headers: { 'Authorization': API_KEY, 'Accept': 'application/json' } });
-    if (!resp.ok) break;
-    const data = await resp.json();
+    // Si una página falla tres veces, se lanza error: NUNCA devolver datos a medias
+    const data = await paginaContifico(nextUrl);
     const docs = (data.results || []).filter(d => {
       if (d.tipo_registro !== 'CLI') return false;  // solo clientes
       if (d.anulado) return false;                   // excluir anulados
@@ -1244,9 +1275,13 @@ async function ventasPendientes(forzar){
   let nextUrl = `https://api.contifico.com/sistema/api/v2/documento/?fecha_inicial=${desde}&fecha_final=${hasta}&page_size=100`;
   let pgs = 0;
   while (nextUrl && pgs < 60) {
-    const resp = await fetch(nextUrl, { headers: { 'Authorization': API_KEY, 'Accept': 'application/json' } });
-    if (!resp.ok) break;
-    const data = await resp.json();
+    let data;
+    try { data = await paginaContifico(nextUrl); }
+    catch(e) {
+      // Contifico caído: se sigue mostrando la última lectura buena en vez de vaciar
+      if (PEND_CACHE.data) { console.log('Pendientes: ' + e.message + ' — se conserva la última lectura'); return PEND_CACHE.data; }
+      throw e;
+    }
     todos = todos.concat(data.results || []);
     nextUrl = data.next || null;
     pgs++;
@@ -3194,9 +3229,7 @@ async function calcularVentasDiaMarca(anio, mes) {
     let nextU = `https://api.contifico.com/sistema/api/v2/documento/?fecha_inicial=01/${mm}/${anio}&fecha_final=${String(ultimoDia).padStart(2,'0')}/${mm}/${anio}&page_size=100`;
     let pags = 0;
     while (nextU && pags < 60) {
-      const resp = await fetch(nextU, { headers: { 'Authorization': API_KEY, 'Accept': 'application/json' } });
-      if (!resp.ok) break;
-      const data = await resp.json();
+      const data = await paginaContifico(nextU);   // si Contifico cae, error: no un mes a medias
       (data.results || []).forEach(d => {
         if (d.tipo_registro !== 'CLI' || d.anulado) return;
         if (noEsVenta(d)) return;
@@ -3251,6 +3284,8 @@ async function regenerarDataAutomatico() {
     const ff = fmtDateEC(ayerR);
     console.log(`⏰ Regeneración automática diaria (histórico completo): ${fi} al ${ff}`);
     const dataAnio = await generarDataJson(fi, ff);
+    if (!Object.keys(dataAnio||{}).length && DATA_CACHE && Object.keys(DATA_CACHE).length)
+      throw new Error('la regeneración devolvió vacío; se conserva el histórico guardado');
     await guardarDataEnDB(dataAnio);
     // Marca hasta qué día llega el caché. Todo lo posterior lo completa /api/ventas-pendientes,
     // así ningún día puede quedar en tierra de nadie si la regeneración se atrasa o falla.
@@ -5923,6 +5958,7 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({
         ok: true,
         arranque_servidor: new Date(Date.now() - Math.round(process.uptime()*1000)).toISOString(),
+        contifico: CONTIFICO_ESTADO,
         uptime_minutos: Math.round(process.uptime()/60),
         archivos: info,
         tiene: {
@@ -6691,6 +6727,10 @@ const server = http.createServer(async (req, res) => {
         try { fs.writeFileSync(path.join(__dirname, 'data.json'), JSON.stringify(DATA_CACHE, null, 2)); } catch(e) {}
         console.log(`✓ Regeneración (solo año ${anioActual}) completada — años anteriores intactos`);
       } else {
+        if (!Object.keys(data||{}).length && DATA_CACHE && Object.keys(DATA_CACHE).length) {
+          console.error('Regeneración devolvió vacío: NO se guarda encima del histórico bueno');
+          regenerandoEnProceso = false; return;
+        }
         await guardarDataEnDB(data);
         try { fs.writeFileSync(path.join(__dirname, 'data.json'), JSON.stringify(data, null, 2)); } catch(e) {}
         console.log('✓ Regeneración completa (rango total) completada: ' + Object.keys(data).length + ' vendedoras');
@@ -11156,6 +11196,49 @@ function metricasImportacion(r){
   }
 
   // METAS DE MERCATELY: GET para consultar, POST para guardar (objeto completo {asesora: meta})
+  // ─── MERCATELY · FASE 0: reconocer la API (solo lectura) ───────────────────────
+  // GET /api/mercately/diagnostico → qué devuelve Mercately de verdad: cuántas clientas
+  // hay, cuántas páginas, qué campos trae cada clienta (etiquetas, agente, ciudad…) y la
+  // lista de agentes. NO escribe nada. Sirve para construir la sincronización sobre la
+  // forma real de los datos y no sobre lo que dice (o no dice) la documentación.
+  // La key va en Railway como MERCATELY_API_KEY: nunca en el código ni en el chat.
+  if (urlPath === '/api/mercately/diagnostico' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const KEY = String(process.env.MERCATELY_API_KEY || '').trim();
+      if (!KEY) throw new Error('Falta la variable MERCATELY_API_KEY en Railway (servicio del dashboard).');
+      const BASE = 'https://app.mercately.com/retailers/api/v1';
+      const pedir = async (ruta) => {
+        const r = await fetch(BASE + ruta, { headers: { 'api-key': KEY, 'Accept': 'application/json' } });
+        const txt = await r.text();
+        let json = null; try { json = JSON.parse(txt); } catch(e) {}
+        return { http: r.status, json, texto: json ? null : txt.substring(0, 300) };
+      };
+      const cli = await pedir('/customers?page=1');
+      const lista = (cli.json && (cli.json.customers || cli.json.data || (Array.isArray(cli.json) ? cli.json : null))) || [];
+      // Todos los nombres de campo que aparecen, y para cada uno un ejemplo de valor
+      const campos = {};
+      lista.forEach(c => Object.entries(c || {}).forEach(([k, v]) => {
+        if (!(k in campos) || (campos[k] === null && v !== null)) campos[k] = v;
+      }));
+      const ag = await pedir('/agents');
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({
+        ok: cli.http === 200,
+        nota: 'Solo lectura: no se escribió nada en Mercately.',
+        clientes: {
+          http: cli.http, total: cli.json && cli.json.results, paginas: cli.json && cli.json.total_pages,
+          en_esta_pagina: lista.length,
+          campos_y_ejemplo: campos,
+          dos_ejemplos: lista.slice(0, 2),
+          error: cli.texto
+        },
+        agentes: { http: ag.http, datos: ag.json || ag.texto }
+      }, null, 2));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   if (urlPath === '/api/mercately/metas' && req.method === 'GET') {
     res.writeHead(200, {'Content-Type':'application/json'});
     res.end(JSON.stringify({ ok: true, metas: MERCATELY_METAS, actualizado_en: MERCATELY_METAS_TS }));
