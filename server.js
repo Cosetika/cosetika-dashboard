@@ -2493,6 +2493,109 @@ async function guardarSkuPorMarcaEnDB(data) {
   } catch(e) { console.error('Error guardando SKU por marca:', e.message); }
 }
 
+// ─── MERCATELY: sincronización de clientas ─────────────────────────────────────
+// Se trae TODA la base de clientas de Mercately (≈15.000, 150 páginas de 100) a la tabla
+// mercately_clientes. Lo que la app agrega por su cuenta (ciudad, sector, etiquetas) vive
+// en otra tabla, así que sincronizar nunca pisa el trabajo de las asesoras.
+// De quién es cada clienta: el AGENTE asignado en Mercately, traducido a una asesora de
+// la app con el mapa app_config.mercately_agentes ({ idAgente: "Nombre asesora" }).
+let MCY_SYNC = { enCurso:false, pagina:0, paginas:0, guardadas:0, inicio:null, fin:null, error:null };
+const MCY_BASE = 'https://app.mercately.com/retailers/api/v1';
+async function mcyPedir(ruta){
+  const KEY = String(process.env.MERCATELY_API_KEY || '').trim();
+  if (!KEY) throw new Error('Falta MERCATELY_API_KEY en Railway');
+  let r = null, err = null;
+  for (let i = 0; i < 3; i++) {
+    if (i) await new Promise(x => setTimeout(x, [0, 2000, 6000][i]));
+    try {
+      r = await fetch(MCY_BASE + ruta, { headers: { 'api-key': KEY, 'Accept': 'application/json' } });
+      if (r.ok) return await r.json();
+      if (r.status === 401 || r.status === 403) break;
+    } catch(e) { err = e; r = null; }
+  }
+  throw new Error('Mercately no respondió' + (r ? ' (HTTP ' + r.status + ')' : (err ? ' (' + err.message + ')' : '')));
+}
+// Teléfono a una sola forma: los 9 dígitos del celular. Mercately los guarda como
+// "+5930999824375" (con un 0 de más tras el 593) y Contifico como "0999824375".
+function telNorm(t){
+  let d = String(t||'').replace(/\D/g,'');
+  if (d.startsWith('593')) d = d.substring(3);
+  d = d.replace(/^0+/, '');
+  return d.length >= 7 ? d.slice(-9) : '';
+}
+// Provincia de una clienta de Mercately, de lo más fiable a lo menos:
+// 1) la etiqueta de provincia que ponen las asesoras, 2) la ciudad, 3) el campo "state"
+// (en las pruebas venía "Quito / Guayas": no es fiable), 4) la dirección.
+function provinciaMcy(c){
+  const nz = x => String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().trim();
+  const nombresTag = (c.tags||[]).map(t => typeof t === 'string' ? t : (t && (t.name || t.tag || t.value)) || '');
+  for (const t of nombresTag) {
+    const p = PROVINCIAS_NOMBRE.find(x => nz(x) === nz(t) || nz(t).includes(nz(x)));
+    if (p) return { provincia: p, fuente: 'etiqueta' };
+  }
+  const desdeCiudad = provinciaDesdeDir(String(c.city||''));
+  if (desdeCiudad) return { provincia: desdeCiudad, fuente: 'ciudad' };
+  if (c.state) { const p = normalizarNombreProvincia(c.state); if (PROVINCIAS_NOMBRE.includes(p)) return { provincia: p, fuente: 'state' }; }
+  const desdeDir = provinciaDesdeDir(String(c.address||''));
+  if (desdeDir) return { provincia: desdeDir, fuente: 'direccion' };
+  return { provincia: null, fuente: null };
+}
+async function sincronizarMercately(){
+  if (MCY_SYNC.enCurso) return;
+  MCY_SYNC = { enCurso:true, pagina:0, paginas:0, guardadas:0, inicio:new Date().toISOString(), fin:null, error:null };
+  try {
+    // Agentes: se guarda la lista y se proponen solos los que coinciden por nombre
+    try {
+      const ag = await mcyPedir('/agents');
+      const lista = (ag && ag.agents) || [];
+      await setConfigApp('mercately_agentes_lista', JSON.stringify(lista.map(a => ({
+        id: String(a.id), nombre: (String(a.first_name||'') + ' ' + String(a.last_name||'')).replace(/\s+/g,' ').trim(),
+        email: a.email, activo: a.active }))));
+    } catch(e) { console.log('Mercately agentes:', e.message); }
+
+    let pagina = 1, total = 1;
+    while (pagina <= total && pagina <= 400) {
+      const d = await mcyPedir('/customers?page=' + pagina);
+      total = parseInt(d.total_pages) || 1;
+      MCY_SYNC.pagina = pagina; MCY_SYNC.paginas = total;
+      const lista = d.customers || [];
+      for (const c of lista) {
+        if (!c || !c.id) continue;
+        const pv = provinciaMcy(c);
+        const nombre = (String(c.first_name||'') + ' ' + String(c.last_name||'')).replace(/\s+/g,' ').trim() || c.whatsapp_name || '—';
+        await pool.query(`
+          INSERT INTO mercately_clientes (id, nombre, telefono, tel_norm, email, id_number, ciudad, estado, direccion,
+            provincia, prov_fuente, etiquetas, agent_id, creado_mcy, ultima_interaccion, sincronizado_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+          ON CONFLICT (id) DO UPDATE SET nombre=$2, telefono=$3, tel_norm=$4, email=$5, id_number=$6, ciudad=$7,
+            estado=$8, direccion=$9, provincia=$10, prov_fuente=$11, etiquetas=$12, agent_id=$13, creado_mcy=$14,
+            ultima_interaccion=$15, sincronizado_at=NOW()`,
+          [String(c.id).substring(0,40), nombre.substring(0,300), String(c.phone||'').substring(0,40), telNorm(c.phone),
+           String(c.email||'').substring(0,200), String(c.id_number||'').substring(0,30),
+           String(c.city||'').substring(0,120), String(c.state||'').substring(0,120), c.address || null,
+           pv.provincia, pv.fuente, JSON.stringify(c.tags || []), c.agent && c.agent.id != null ? String(c.agent.id) : null,
+           c.creation_date || null, c.last_chat_interaction || null]);
+        MCY_SYNC.guardadas++;
+      }
+      pagina++;
+      await new Promise(x => setTimeout(x, 250));     // respiro entre páginas
+    }
+    await setConfigApp('mercately_ultima_sync', new Date().toISOString());
+    console.log(`✓ Mercately: ${MCY_SYNC.guardadas} clientas en ${MCY_SYNC.paginas} páginas`);
+  } catch(e) {
+    // Lo ya guardado se queda (son las mismas clientas, actualizadas); nada se borra
+    MCY_SYNC.error = e.message; console.error('Mercately sync:', e.message);
+  } finally { MCY_SYNC.enCurso = false; MCY_SYNC.fin = new Date().toISOString(); }
+}
+// Una vez al día, 07:00 Ecuador
+let MCY_ULTIMO_DIA = null;
+setInterval(() => {
+  const n = nowEC(); const dia = n.toDateString();
+  if (MCY_ULTIMO_DIA !== dia && n.getHours() === 7 && process.env.MERCATELY_API_KEY) {
+    MCY_ULTIMO_DIA = dia; sincronizarMercately().catch(e => console.error(e));
+  }
+}, 5 * 60 * 1000);
+
 // ─── METAS DE INGRESO DE CLIENTES A MERCATELY (KPI manual, por asesora) ────
 // MERCATELY_METAS: { 'Nombre completo asesora': metaMensual }. Editable en
 // cualquier momento desde Configuración. Los registros mensuales reales (cuántos
@@ -3978,6 +4081,20 @@ async function initDB() {
       -- completo ("Alexandra Jeaneneth Espinoza Gallardo") y en la empresa se la conoce
       -- por otro ("Jeanneth Espinoza"). Sin este dato sus ventas salían en cero.
       ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS nombre_contifico VARCHAR(255);
+      -- Clientas de Mercately (copia sincronizada; la fuente es Mercately)
+      CREATE TABLE IF NOT EXISTS mercately_clientes (
+        id VARCHAR(40) PRIMARY KEY,
+        nombre VARCHAR(300), telefono VARCHAR(40), tel_norm VARCHAR(20),
+        email VARCHAR(200), id_number VARCHAR(30),
+        ciudad VARCHAR(120), estado VARCHAR(120), direccion TEXT,
+        provincia VARCHAR(60), prov_fuente VARCHAR(20),
+        etiquetas JSONB, agent_id VARCHAR(20),
+        creado_mcy TIMESTAMP, ultima_interaccion TIMESTAMP,
+        sincronizado_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcy_agente ON mercately_clientes(agent_id);
+      CREATE INDEX IF NOT EXISTS idx_mcy_prov ON mercately_clientes(provincia);
+      CREATE INDEX IF NOT EXISTS idx_mcy_tel ON mercately_clientes(tel_norm);
     `);
     const usuarios = [
       { nombre: 'Fernando Espíndola', usuario: 'Fernando', password: '1234', rol: 'admin', modulos: 'ventas,visitas,kpis,inventario,config' },
@@ -4126,7 +4243,8 @@ const RUTAS_CONFIG_ESCRIBE = [
   /^\/api\/clientes-reasignados/, /^\/api\/carteras-heredadas/,
   /^\/api\/categorias-asesora/, /^\/api\/sku-por-marca/,
   // Escribir en Contifico la reasignación de clientas: solo quien tiene Configuración
-  /^\/api\/asignacion\/(excel|aplicar|contifico)/, /^\/api\/renombrar-nombre/
+  /^\/api\/asignacion\/(excel|aplicar|contifico)/, /^\/api\/renombrar-nombre/,
+  /^\/api\/mercately\/(agentes|sync)/
 ];
 
 // Los módulos no viajan en la sesión (y las sesiones duran meses), así que se
@@ -11235,6 +11353,132 @@ function metricasImportacion(r){
         },
         agentes: { http: ag.http, datos: ag.json || ag.texto }
       }, null, 2));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // ─── MERCATELY · FASES 1 y 2: sincronizar y consultar ──────────────────────────
+  async function mcyMapaAgentes(){
+    try { return JSON.parse(await getConfigApp('mercately_agentes', '{}')) || {}; } catch(e) { return {}; }
+  }
+  // Qué agentes puede ver quien consulta: todos (admin, jefa, administrativo o permiso
+  // "ver todas las clientes") o solo los que corresponden a ella.
+  async function mcyAlcance(req){
+    const s = req.sesion || {};
+    const mods = await modulosDe(s.id);
+    if (['admin','jefa_ventas','administrativo'].includes(s.rol) || mods.includes('ver_clientes_todas')) return { todo:true };
+    const mapa = await mcyMapaAgentes();
+    const nz = x => String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
+    const mios = Object.entries(mapa).filter(([,n]) => nz(n) === nz(s.nombre)).map(([id]) => id);
+    return { todo:false, agentes: mios };
+  }
+
+  if (urlPath === '/api/mercately/estado' && req.method === 'GET') {
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({ ok:true, sync: MCY_SYNC, ultima: await getConfigApp('mercately_ultima_sync', null),
+      total: (await pool.query('SELECT COUNT(*)::int n FROM mercately_clientes')).rows[0].n }));
+    return;
+  }
+  if (urlPath === '/api/mercately/sync' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    sincronizarMercately().catch(e => console.error(e));
+    res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    return;
+  }
+
+  // Agentes de Mercately ↔ asesoras de la app
+  if (urlPath === '/api/mercately/agentes' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      let lista = []; try { lista = JSON.parse(await getConfigApp('mercately_agentes_lista', '[]')) || []; } catch(e) {}
+      const mapa = await mcyMapaAgentes();
+      const rU = await pool.query(`SELECT nombre FROM usuarios WHERE activo=true AND rol IN ('asesora','jefa_ventas','admin','administrativo') ORDER BY nombre`);
+      const usuarias = rU.rows.map(r => r.nombre);
+      const nz = x => String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase();
+      const GENERICAS = /^(ASESORA|CAPACITADORA|SERVICIO|AL|CLIENTE|PROF|ASE)$/;
+      const cuenta = {};
+      (await pool.query('SELECT agent_id, COUNT(*)::int n FROM mercately_clientes GROUP BY 1')).rows
+        .forEach(r => { cuenta[r.agent_id || ''] = r.n; });
+      const agentes = lista.map(a => {
+        // Sugerencia: la usuaria cuyo nombre contiene las palabras propias del agente
+        // ("Asesora Karen" → "Karen Mora"). Si no hay una sola que calce, no se sugiere.
+        const pal = nz(a.nombre).split(/[^A-Z]+/).filter(w => w.length > 2 && !GENERICAS.test(w));
+        const cand = pal.length ? usuarias.filter(u => pal.every(w => nz(u).split(/\s+/).includes(w))) : [];
+        return { ...a, asignada: mapa[a.id] || '', sugerida: cand.length === 1 ? cand[0] : '', clientas: cuenta[a.id] || 0 };
+      });
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, agentes, usuarias, sin_agente: cuenta[''] || 0 }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/mercately/agentes' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      const mapa = await mcyMapaAgentes();
+      Object.entries(b.mapa || {}).forEach(([id, n]) => { if (n) mapa[String(id)] = String(n); else delete mapa[String(id)]; });
+      await setConfigApp('mercately_agentes', JSON.stringify(mapa));
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, mapa }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Resumen provincia × asesora
+  if (urlPath === '/api/mercately/resumen' && req.method === 'GET') {
+    try {
+      const alc = await mcyAlcance(req);
+      const mapa = await mcyMapaAgentes();
+      const r = await pool.query(`SELECT COALESCE(provincia,'SIN PROVINCIA') AS provincia, COALESCE(agent_id,'') AS agente,
+                                         COUNT(*)::int AS n FROM mercately_clientes GROUP BY 1,2`);
+      const SIN = 'Sin asesora';
+      const matriz = {}, porAsesora = {}, porProvincia = {};
+      r.rows.forEach(x => {
+        if (!alc.todo && !alc.agentes.includes(x.agente)) return;
+        const a = mapa[x.agente] || SIN;
+        matriz[x.provincia + '|' + a] = (matriz[x.provincia + '|' + a] || 0) + x.n;
+        porAsesora[a] = (porAsesora[a] || 0) + x.n;
+        porProvincia[x.provincia] = (porProvincia[x.provincia] || 0) + x.n;
+      });
+      const asesoras = Object.keys(porAsesora).sort((a,b) => (a===SIN) - (b===SIN) || porAsesora[b] - porAsesora[a]);
+      const provincias = Object.keys(porProvincia).sort((a,b) => (a==='SIN PROVINCIA') - (b==='SIN PROVINCIA') || porProvincia[b] - porProvincia[a]);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, todo: alc.todo, asesoras, provincias, matriz, porAsesora, porProvincia,
+        total: Object.values(porAsesora).reduce((a,b)=>a+b,0),
+        ultima: await getConfigApp('mercately_ultima_sync', null), sync: MCY_SYNC }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Lista de clientas con filtros, de 100 en 100
+  if (urlPath === '/api/mercately/clientes' && req.method === 'GET') {
+    try {
+      const alc = await mcyAlcance(req);
+      const mapa = await mcyMapaAgentes();
+      const q = urlObj.searchParams;
+      const cond = [], par = [];
+      const add = (sql, v) => { par.push(v); cond.push(sql.replace('?', '$' + par.length)); };
+      if (!alc.todo) add('agent_id = ANY(?)', alc.agentes.length ? alc.agentes : ['__ninguno__']);
+      const ase = q.get('asesora');
+      if (ase === 'Sin asesora') add('(agent_id IS NULL OR NOT (agent_id = ANY(?)))', Object.keys(mapa).length ? Object.keys(mapa) : ['__ninguno__']);
+      else if (ase) add('agent_id = ANY(?)', Object.entries(mapa).filter(([,n]) => n === ase).map(([id]) => id).concat(['__ninguno__']));
+      if (q.get('provincia')) {
+        if (q.get('provincia') === 'SIN PROVINCIA') cond.push('provincia IS NULL'); else add('provincia = ?', q.get('provincia'));
+      }
+      if (q.get('ciudad')) add('UPPER(ciudad) = UPPER(?)', q.get('ciudad'));
+      if (q.get('q')) {
+        const t = '%' + q.get('q').trim() + '%'; const tn = telNorm(q.get('q'));
+        par.push(t); const i = par.length;
+        cond.push(`(nombre ILIKE $${i} OR email ILIKE $${i} OR id_number ILIKE $${i}` + (tn ? ` OR tel_norm LIKE '%${tn.replace(/\D/g,'')}%'` : '') + ')');
+      }
+      const where = cond.length ? 'WHERE ' + cond.join(' AND ') : '';
+      const pagina = Math.max(1, parseInt(q.get('page')) || 1);
+      const total = (await pool.query(`SELECT COUNT(*)::int n FROM mercately_clientes ${where}`, par)).rows[0].n;
+      const r = await pool.query(`SELECT id, nombre, telefono, email, ciudad, provincia, prov_fuente, etiquetas, agent_id,
+          ultima_interaccion FROM mercately_clientes ${where}
+          ORDER BY provincia NULLS LAST, ciudad NULLS LAST, nombre LIMIT 100 OFFSET ${(pagina - 1) * 100}`, par);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, total, pagina, paginas: Math.ceil(total / 100),
+        clientes: r.rows.map(x => ({ ...x, asesora: mapa[x.agent_id] || '' })) }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }

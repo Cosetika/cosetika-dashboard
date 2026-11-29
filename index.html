@@ -294,6 +294,7 @@
     </div>
     <div id="nav-clientes-subs" style="max-height:0;overflow:hidden;transition:max-height 0.25s ease">
       <div class="nav-sub-item" id="navsub-cxc" onclick="navGoCxc()"><i class="ti ti-cash-banknote" style="font-size:13px"></i>CXC</div>
+      <div class="nav-sub-item" id="navsub-mercately" onclick="navGoMercately()"><i class="ti ti-brand-whatsapp" style="font-size:13px"></i>Mercately</div>
       <div class="nav-sub-item" id="navsub-asignacion" onclick="navGoAsignacion()"><i class="ti ti-arrows-shuffle" style="font-size:13px"></i>Asignación</div>
       <div class="nav-sub-item" id="navsub-cpf" onclick="navSetSubtab('cpf')"><i class="ti ti-user-dollar" style="font-size:13px"></i>Compras</div>
       <div class="nav-sub-item" id="navsub-prov" onclick="navSetSubtab('prov')"><i class="ti ti-map-pin" style="font-size:13px"></i>Provincia</div>
@@ -796,7 +797,7 @@ function navSetMod(mod){
 const MOD_LABELS = {
   ventas:'Inicio', visitas:'Visitas', kpis:'KPIs',
   inventario:'Inventario', reportes:'Reportes', config:'Configuración', documentos:'Documentos', nsos:'NSOs', referidos:'Referidos', institutos_cli:'Institutos', bodegas:'Bodegas', lotes:'Caducidad', testers_inv:'Testers',
-  capacitaciones:'Capacitaciones', institutos:'Institutos', cxc:'CXC', asignacion:'Asignación', cartera_cli:'Cartera asignada', seguimiento_cli:'Seguimiento',
+  capacitaciones:'Capacitaciones', institutos:'Institutos', cxc:'CXC', mercately_cli:'Mercately', asignacion:'Asignación', cartera_cli:'Cartera asignada', seguimiento_cli:'Seguimiento',
   giras:'Giras a Provincias', casas_abiertas:'Casas Abiertas',
   'visitas-plan':'Planificación Visitas'
 };
@@ -857,6 +858,8 @@ function setMod(mod){
     renderCxc();
   } else if(mod==='asignacion'){
     renderAsignacion();
+  } else if(mod==='mercately_cli'){
+    renderMercatelyCli();
   } else if(mod==='cartera_cli'){
     renderCarteraAsignada();
   } else if(mod==='seguimiento_cli'){
@@ -13781,6 +13784,170 @@ async function actualizarCxc(btn){
     else renderCxc();
   };
   setTimeout(revisar, 10000);
+}
+
+// ─── CLIENTES → MERCATELY ───────────────────────────────────────────────────────
+// Todas las clientas de Mercately, por provincia y por asesora (la asesora sale del
+// AGENTE asignado en Mercately). Cada asesora ve las suyas; admin y quien tenga el
+// permiso "Ver todas las clientes", todas.
+function navGoMercately(){
+  navSetMod('mercately_cli');
+  setTimeout(()=>{
+    document.querySelectorAll('.nav-sub-item').forEach(s=>s.classList.remove('active'));
+    document.getElementById('navsub-mercately')?.classList.add('active');
+    const subs = document.getElementById('nav-clientes-subs');
+    const chev = document.getElementById('nav-clientes-chevron');
+    if(subs) subs.style.maxHeight = '420px';
+    if(chev) chev.style.transform = 'rotate(90deg)';
+    document.getElementById('nav-clientes')?.classList.add('active');
+  }, 30);
+}
+window._mcyF = window._mcyF || { q:'', provincia:'', asesora:'', ciudad:'', page:1 };
+
+async function renderMercatelyCli(){
+  const main = document.getElementById('main'); if(!main) return;
+  const esAdmin = (window.usuarioActual||{}).rol === 'admin';
+  main.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i></div>';
+  let res = null, ag = null;
+  try{
+    const [r1, r2] = await Promise.all([fetch('/api/mercately/resumen'), esAdmin ? fetch('/api/mercately/agentes') : Promise.resolve(null)]);
+    res = await r1.json(); if(r2) ag = await r2.json();
+  }catch(e){}
+  if(!res || !res.ok){ main.innerHTML = '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">No se pudo cargar Mercately.'+(res&&res.error?'<div style="color:#dc2626;margin-top:6px">'+String(res.error).replace(/</g,'&lt;')+'</div>':'')+'</div>'; return; }
+  const esc = v => String(v==null?'':v).replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const corto = n => (typeof nombreCorto==='function' ? nombreCorto(n) : n) || n;
+  const fecha = res.ultima ? new Date(res.ultima).toLocaleString('es-EC',{timeZone:'America/Guayaquil',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : 'nunca';
+  const sync = res.sync || {};
+  const F = window._mcyF;
+
+  // Mapa de agentes (solo admin): sin esto nadie "es dueña" de ninguna clienta
+  let cardAgentes = '';
+  if(esAdmin && ag && ag.ok){
+    const sinMapa = ag.agentes.filter(a => !a.asignada).length;
+    cardAgentes = `<details class="card" style="margin-bottom:12px" ${sinMapa||window._mcyAgAbierto?'open':''} ontoggle="window._mcyAgAbierto=this.open">
+      <summary style="cursor:pointer;font-size:13px;font-weight:600"><i class="ti ti-user-check" style="margin-right:6px;color:var(--brown)"></i>Agentes de Mercately → asesora de la app
+        ${sinMapa?`<span style="color:#b45309;font-weight:500"> · ${sinMapa} sin asignar</span>`:''}</summary>
+      <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Cada clienta es de la asesora que tenga como agente en Mercately. Aquí se dice qué agente es qué asesora. Las sugerencias salen del nombre; revísalas y guarda.
+        ${ag.sin_agente?`<br><b>${ag.sin_agente.toLocaleString('en-US')}</b> clientas no tienen agente en Mercately: salen como "Sin asesora".`:''}</div>
+      <table style="width:100%;border-collapse:collapse;font-size:12px">
+        ${ag.agentes.map(a=>`<tr style="border-top:0.5px solid var(--border)">
+          <td style="padding:6px 8px"><b>${esc(a.nombre)}</b><div style="font-size:10px;color:var(--muted)">${esc(a.email)}</div></td>
+          <td style="padding:6px 8px;color:var(--muted);text-align:right;white-space:nowrap">${(a.clientas||0).toLocaleString('en-US')} clientas</td>
+          <td style="padding:6px 8px"><select class="mcy-ag" data-id="${esc(a.id)}" style="padding:5px 8px;border:1px solid ${a.asignada?'var(--border)':(a.sugerida?'#fde68a':'var(--border)')};border-radius:7px;font-size:12px;background:${!a.asignada&&a.sugerida?'#fffbeb':'white'}">
+            <option value="">— no es asesora —</option>
+            ${ag.usuarias.map(u=>`<option value="${esc(u)}" ${(a.asignada||a.sugerida)===u?'selected':''}>${esc(u)}</option>`).join('')}
+          </select>${!a.asignada&&a.sugerida?'<span style="font-size:10px;color:#b45309;margin-left:6px">sugerida</span>':''}</td>
+        </tr>`).join('')}
+      </table>
+      <div style="text-align:right;margin-top:8px"><button onclick="mcyGuardarAgentes()" style="padding:7px 14px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600">Guardar</button></div>
+    </details>`;
+  }
+
+  // Matriz provincia × asesora
+  const cols = res.asesoras, filas = res.provincias;
+  const matriz = `<div class="card" style="padding:0;overflow:hidden;margin-bottom:12px">
+    <div style="overflow-x:auto;max-height:420px"><table style="width:100%;border-collapse:collapse;font-size:12px">
+      <thead><tr style="background:#faf9f8;position:sticky;top:0">
+        <th style="padding:8px 12px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;position:sticky;left:0;background:#faf9f8">Provincia</th>
+        ${cols.map(a=>`<th style="padding:8px 8px;text-align:center;font-size:10px;text-transform:uppercase;white-space:nowrap;color:${a==='Sin asesora'?'#6b7280':'var(--text)'}">${esc(corto(a))}</th>`).join('')}
+        <th style="padding:8px 12px;text-align:right;font-size:10px;color:var(--muted);text-transform:uppercase">Total</th></tr></thead>
+      <tbody>${filas.map((pv,i)=>`<tr style="border-top:0.5px solid var(--border);background:${i%2?'#fbfaf8':'white'}">
+        <td style="padding:6px 12px;font-weight:500;white-space:nowrap;position:sticky;left:0;background:${i%2?'#fbfaf8':'white'}">${esc(pv)}</td>
+        ${cols.map(a=>{ const n = res.matriz[pv+'|'+a]||0; const on = F.provincia===pv && F.asesora===a;
+          return `<td style="padding:5px 6px;text-align:center">${n?`<button onclick="mcyFiltrar({provincia:'${esc(pv).replace(/'/g,"\\'")}',asesora:'${esc(a).replace(/'/g,"\\'")}'})" style="min-width:36px;padding:2px 7px;border-radius:7px;cursor:pointer;font-size:11px;font-weight:700;border:1px solid ${on?'var(--brown)':'var(--border)'};background:${on?'#fde9dc':'white'}">${n.toLocaleString('en-US')}</button>`:'<span style="color:#e5e0d8">·</span>'}</td>`; }).join('')}
+        <td style="padding:6px 12px;text-align:right;font-weight:700">${(res.porProvincia[pv]||0).toLocaleString('en-US')}</td></tr>`).join('')}</tbody>
+      <tfoot><tr style="background:#f3f0ec;position:sticky;bottom:0"><td style="padding:8px 12px;font-size:11px;font-weight:700;color:var(--muted);position:sticky;left:0;background:#f3f0ec">CLIENTAS</td>
+        ${cols.map(a=>`<td style="padding:8px;text-align:center;font-weight:800">${(res.porAsesora[a]||0).toLocaleString('en-US')}</td>`).join('')}
+        <td style="padding:8px 12px;text-align:right;font-weight:800">${res.total.toLocaleString('en-US')}</td></tr></tfoot>
+    </table></div></div>`;
+
+  main.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+      <div style="font-size:16px;font-weight:600"><i class="ti ti-brand-whatsapp" style="margin-right:8px;color:var(--brown)"></i>Clientas de Mercately
+        <span style="font-size:12px;font-weight:400;color:var(--muted)">· ${res.total.toLocaleString('en-US')}</span></div>
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font-size:11px;color:var(--muted)">${sync.enCurso?`<b style="color:var(--brown)">sincronizando · página ${sync.pagina} de ${sync.paginas||'?'} · ${(sync.guardadas||0).toLocaleString('en-US')} clientas</b>`:'Actualizado '+esc(fecha)}${sync.error&&!sync.enCurso?' · <span style="color:#b91c1c">'+esc(sync.error)+'</span>':''}</span>
+        ${esAdmin?`<button onclick="mcySincronizar()" ${sync.enCurso?'disabled':''} style="padding:7px 13px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer;opacity:${sync.enCurso?0.5:1}"><i class="ti ti-refresh" style="margin-right:4px"></i>Sincronizar ahora</button>`:''}
+      </div>
+    </div>
+    ${res.total===0 && !sync.enCurso ? '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">Todavía no se han traído las clientas de Mercately.'+(esAdmin?' Pulsa <b>Sincronizar ahora</b>: tarda unos minutos (son ~15.000).':'')+'</div>' : ''}
+    ${cardAgentes}
+    ${res.total ? matriz : ''}
+    <div id="mcy-lista"></div>`;
+  clearTimeout(window._mcyTimer);
+  if(sync.enCurso) window._mcyTimer = setTimeout(()=>{ if(modActual==='mercately_cli') renderMercatelyCli(); }, 6000);
+  if(res.total) mcyCargarLista(res);
+}
+
+function mcyFiltrar(cambios){
+  const F = window._mcyF;
+  // Tocar la misma celda otra vez quita el filtro
+  if(cambios.provincia !== undefined && cambios.asesora !== undefined && F.provincia === cambios.provincia && F.asesora === cambios.asesora){
+    F.provincia = ''; F.asesora = '';
+  } else Object.assign(F, cambios);
+  F.page = cambios.page || 1;
+  renderMercatelyCli();
+}
+
+async function mcyCargarLista(res){
+  const c = document.getElementById('mcy-lista'); if(!c) return;
+  const F = window._mcyF;
+  const esc = v => String(v==null?'':v).replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const corto = n => (typeof nombreCorto==='function' ? nombreCorto(n) : n) || n;
+  const qs = new URLSearchParams({ page: F.page });
+  ['q','provincia','asesora','ciudad'].forEach(k => { if(F[k]) qs.set(k, F[k]); });
+  let d = null;
+  try{ const r = await fetch('/api/mercately/clientes?' + qs); d = await r.json(); }catch(e){}
+  if(!d || !d.ok){ c.innerHTML = '<div style="color:#dc2626;font-size:12px">No se pudo cargar la lista.</div>'; return; }
+  const hace = iso => { if(!iso) return '—'; const dd = Math.floor((Date.now() - new Date(iso).getTime())/86400000); return dd < 1 ? 'hoy' : dd < 31 ? 'hace '+dd+' d' : dd < 365 ? 'hace '+Math.round(dd/30)+' m' : 'hace '+Math.round(dd/365)+' a'; };
+  c.innerHTML = `<div class="card" style="padding:0">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 14px;border-bottom:1px solid var(--border)">
+      <input id="mcy-q" value="${esc(F.q)}" placeholder="Buscar por nombre, teléfono, correo o cédula…" onkeydown="if(event.key==='Enter') mcyFiltrar({q:this.value})"
+        style="flex:1;min-width:220px;padding:8px 11px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+      <select onchange="mcyFiltrar({provincia:this.value})" style="padding:8px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+        <option value="">Todas las provincias</option>${(res.provincias||[]).map(p=>`<option ${F.provincia===p?'selected':''}>${esc(p)}</option>`).join('')}</select>
+      ${res.todo?`<select onchange="mcyFiltrar({asesora:this.value})" style="padding:8px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+        <option value="">Todas las asesoras</option>${(res.asesoras||[]).map(a=>`<option value="${esc(a)}" ${F.asesora===a?'selected':''}>${esc(corto(a))}</option>`).join('')}</select>`:''}
+      <button onclick="window._mcyF={q:'',provincia:'',asesora:'',ciudad:'',page:1};renderMercatelyCli()" style="padding:8px 11px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer">Limpiar</button>
+      <span style="font-size:11px;color:var(--muted);margin-left:auto">${d.total.toLocaleString('en-US')} clienta${d.total!==1?'s':''}</span>
+    </div>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;min-width:720px">
+      <thead><tr style="background:#faf9f8">
+        <th style="padding:7px 14px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Clienta</th>
+        <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Teléfono</th>
+        <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Ciudad</th>
+        <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Provincia</th>
+        <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Asesora</th>
+        <th style="padding:7px 14px;text-align:right;font-size:10px;color:var(--muted);text-transform:uppercase">Último chat</th></tr></thead>
+      <tbody>${d.clientes.map((x,i)=>`<tr style="border-top:0.5px solid var(--border);background:${i%2?'#f6f3ef':'white'}">
+        <td style="padding:7px 14px;font-weight:500">${esc(x.nombre)}</td>
+        <td style="padding:7px 10px;color:var(--muted);white-space:nowrap">${esc(x.telefono)}</td>
+        <td style="padding:7px 10px">${esc(x.ciudad)||'<span style="color:#d6d0c8">—</span>'}</td>
+        <td style="padding:7px 10px">${x.provincia?esc(x.provincia)+(x.prov_fuente&&x.prov_fuente!=='etiqueta'?`<span title="Deducida de ${esc(x.prov_fuente)}, no de la etiqueta de Mercately" style="font-size:9px;color:var(--muted);margin-left:4px">(${esc(x.prov_fuente)})</span>`:''):'<span style="color:#d6d0c8">—</span>'}</td>
+        <td style="padding:7px 10px">${x.asesora?esc(corto(x.asesora)):'<span style="color:#9ca3af">sin asesora</span>'}</td>
+        <td style="padding:7px 14px;text-align:right;color:var(--muted);white-space:nowrap">${hace(x.ultima_interaccion)}</td></tr>`).join('')}</tbody>
+    </table></div>
+    ${d.paginas>1?`<div style="display:flex;justify-content:center;align-items:center;gap:10px;padding:10px;border-top:1px solid var(--border);font-size:12px">
+      <button ${d.pagina<=1?'disabled':''} onclick="mcyFiltrar({page:${d.pagina-1}})" style="padding:5px 11px;border:1px solid var(--border);background:white;border-radius:7px;cursor:pointer">‹</button>
+      página ${d.pagina} de ${d.paginas}
+      <button ${d.pagina>=d.paginas?'disabled':''} onclick="mcyFiltrar({page:${d.pagina+1}})" style="padding:5px 11px;border:1px solid var(--border);background:white;border-radius:7px;cursor:pointer">›</button></div>`:''}
+  </div>`;
+}
+
+async function mcySincronizar(){
+  if(!confirm('¿Traer ahora todas las clientas de Mercately?\n\nSon unas 15.000: tarda varios minutos. Solo se lee Mercately, no se cambia nada allá.')) return;
+  try{ await fetch('/api/mercately/sync', { method:'POST' }); }catch(e){}
+  setTimeout(renderMercatelyCli, 1500);
+}
+
+async function mcyGuardarAgentes(){
+  const mapa = {};
+  document.querySelectorAll('.mcy-ag').forEach(s => { mapa[s.dataset.id] = s.value; });
+  try{
+    const r = await fetch('/api/mercately/agentes', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ mapa }) });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
+    renderMercatelyCli();
+  }catch(e){ alert('No se pudo guardar: ' + e.message); }
 }
 
 // ─── ASIGNACIÓN: mapa provincia × asesora, para reorganizar la cartera ──────────
