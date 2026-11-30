@@ -9936,7 +9936,13 @@ function planElegirCliente(i, el){
 // y el sector de esa fila. Sin escribir nada, muestra las de esa ciudad/sector.
 const _pcNz = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
 function planCerrarBusqueda(){ document.getElementById('plan-busca')?.remove(); window._pcSel = null; }
-window.addEventListener('scroll', () => { if(document.getElementById('plan-busca')) planCerrarBusqueda(); }, true);
+// Se cierra si se mueve la página, pero NO cuando se baja dentro de la propia lista
+window.addEventListener('scroll', ev => {
+  const box = document.getElementById('plan-busca');
+  if(!box) return;
+  if(ev.target === box || (ev.target && ev.target.nodeType === 1 && box.contains(ev.target))) return;
+  planCerrarBusqueda();
+}, true);
 function planBuscarCliente(i, el){
   const lista = window._planClientes || [];
   if(!lista.length){ planCerrarBusqueda(); return; }
@@ -9948,7 +9954,11 @@ function planBuscarCliente(i, el){
   if(!toks.length) res = ciu ? res.filter(c => puntos(c) > 0) : res;
   res = res.map(c => [c, puntos(c)]).sort((a,b) => b[1]-a[1] || a[0].nombre.localeCompare(b[0].nombre,'es')).slice(0, 60).map(x => x[0]);
   let box = document.getElementById('plan-busca');
-  if(!box){ box = document.createElement('div'); box.id = 'plan-busca'; document.body.appendChild(box); }
+  if(!box){
+    box = document.createElement('div'); box.id = 'plan-busca'; document.body.appendChild(box);
+    // Tocar la lista o su barra de desplazamiento no debe quitar el foco del campo (si no, se cierra)
+    box.addEventListener('mousedown', ev => ev.preventDefault());
+  }
   const r = el.getBoundingClientRect();
   box.style.cssText = `position:fixed;left:${r.left}px;top:${r.bottom+2}px;width:${Math.max(r.width,300)}px;max-height:300px;overflow-y:auto;background:white;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:300;font-size:12px`;
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
