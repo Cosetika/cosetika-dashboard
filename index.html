@@ -14063,28 +14063,41 @@ async function renderMercatelyCli(){
     </details>`;
   }
 
-  // Matriz provincia × asesora
+  // Matriz provincia × asesora: en cada celda DOS números
+  //   Contifico (verde) = ya clientas: compraron al menos una vez (asesora = categoría)
+  //   Mercately (café)  = clientas + potenciales visitadas que aún no compran
   const cols = res.asesoras, filas = res.provincias;
+  const C = res.ctfMatriz || { matriz:{}, porAsesora:{}, porProvincia:{}, total:0 };
+  const fmt = n => (n||0).toLocaleString('en-US');
+  const VERDE = '#15803d', CAFE = 'var(--brown)';
+  const par = (nc, nm, btnM) => `<div style="display:flex;flex-direction:column;align-items:center;gap:2px;line-height:1.15">
+      <span title="Contifico: ya compraron" style="font-size:11px;font-weight:700;color:${nc?VERDE:'#d6d0c8'}">${nc?fmt(nc):'·'}</span>
+      ${btnM}</div>`;
   const matriz = `<div class="card" style="padding:0;overflow:hidden;margin-bottom:12px">
-    <div style="overflow-x:auto;max-height:420px"><table style="width:100%;border-collapse:collapse;font-size:12px">
-      <thead><tr style="background:#faf9f8;position:sticky;top:0">
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border);font-size:11px;color:var(--muted)">
+      <span><b style="color:${VERDE}">■ Contifico</b> = clientas que ya compraron al menos una vez</span>
+      <span><b style="color:#7c4a2d">■ Mercately</b> = clientas + potenciales visitadas que aún no compran (toca el número para ver la lista)</span>
+    </div>
+    <div style="overflow-x:auto;max-height:480px"><table style="width:100%;border-collapse:collapse;font-size:12px">
+      <thead><tr style="background:#faf9f8;position:sticky;top:0;z-index:1">
         <th style="padding:8px 12px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;position:sticky;left:0;background:#faf9f8">Provincia</th>
         ${cols.map(a=>`<th style="padding:8px 8px;text-align:center;font-size:10px;text-transform:uppercase;white-space:nowrap;color:${a==='Sin asesora'?'#6b7280':'var(--text)'}">${esc(corto(a))}</th>`).join('')}
-        <th style="padding:8px 12px;text-align:right;font-size:10px;color:var(--muted);text-transform:uppercase">Total</th></tr></thead>
+        <th style="padding:8px 12px;text-align:center;font-size:10px;color:var(--muted);text-transform:uppercase">Total</th></tr></thead>
       <tbody>${filas.map((pv,i)=>`<tr style="border-top:0.5px solid var(--border);background:${i%2?'#fbfaf8':'white'}">
         <td style="padding:6px 12px;font-weight:500;white-space:nowrap;position:sticky;left:0;background:${i%2?'#fbfaf8':'white'}">${esc(pv)}</td>
-        ${cols.map(a=>{ const n = res.matriz[pv+'|'+a]||0; const on = F.provincia===pv && F.asesora===a;
-          return `<td style="padding:5px 6px;text-align:center">${n?`<button onclick="mcyFiltrar({provincia:'${esc(pv).replace(/'/g,"\\'")}',asesora:'${esc(a).replace(/'/g,"\\'")}'})" style="min-width:36px;padding:2px 7px;border-radius:7px;cursor:pointer;font-size:11px;font-weight:700;border:1px solid ${on?'var(--brown)':'var(--border)'};background:${on?'#fde9dc':'white'}">${n.toLocaleString('en-US')}</button>`:'<span style="color:#e5e0d8">·</span>'}</td>`; }).join('')}
-        <td style="padding:6px 12px;text-align:right;font-weight:700">${(res.porProvincia[pv]||0).toLocaleString('en-US')}</td></tr>`).join('')}</tbody>
-      <tfoot><tr style="background:#f3f0ec;position:sticky;bottom:0"><td style="padding:8px 12px;font-size:11px;font-weight:700;color:var(--muted);position:sticky;left:0;background:#f3f0ec">CLIENTAS</td>
-        ${cols.map(a=>`<td style="padding:8px;text-align:center;font-weight:800">${(res.porAsesora[a]||0).toLocaleString('en-US')}</td>`).join('')}
-        <td style="padding:8px 12px;text-align:right;font-weight:800">${res.total.toLocaleString('en-US')}</td></tr></tfoot>
+        ${cols.map(a=>{ const n = res.matriz[pv+'|'+a]||0, nc = C.matriz[pv+'|'+a]||0; const on = F.provincia===pv && F.asesora===a;
+          const btnM = n?`<button title="Mercately: clientas + potenciales" onclick="mcyFiltrar({provincia:'${esc(pv).replace(/'/g,"\\'")}',asesora:'${esc(a).replace(/'/g,"\\'")}'})" style="min-width:36px;padding:1px 7px;border-radius:7px;cursor:pointer;font-size:11px;font-weight:700;color:#7c4a2d;border:1px solid ${on?'var(--brown)':'#e8d5c8'};background:${on?'#fde9dc':'white'}">${fmt(n)}</button>`:'<span style="color:#e5e0d8;font-size:11px">·</span>';
+          return `<td style="padding:5px 6px;text-align:center">${(n||nc)?par(nc, n, btnM):'<span style="color:#e5e0d8">·</span>'}</td>`; }).join('')}
+        <td style="padding:6px 12px;text-align:center">${par(C.porProvincia[pv]||0, 0, `<span style="font-size:11px;font-weight:800;color:#7c4a2d">${fmt(res.porProvincia[pv]||0)}</span>`)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr style="background:#f3f0ec;position:sticky;bottom:0"><td style="padding:8px 12px;font-size:11px;font-weight:700;color:var(--muted);position:sticky;left:0;background:#f3f0ec">TOTAL</td>
+        ${cols.map(a=>`<td style="padding:8px;text-align:center">${par(C.porAsesora[a]||0, 0, `<span style="font-size:12px;font-weight:800;color:#7c4a2d">${fmt(res.porAsesora[a]||0)}</span>`)}</td>`).join('')}
+        <td style="padding:8px 12px;text-align:center">${par(C.total||0, 0, `<span style="font-size:12px;font-weight:800;color:#7c4a2d">${fmt(res.total)}</span>`)}</td></tr></tfoot>
     </table></div></div>`;
 
   main.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
       <div style="font-size:16px;font-weight:600"><i class="ti ti-brand-whatsapp" style="margin-right:8px;color:var(--brown)"></i>${res.todo?'Clientas de Mercately':'Mis clientas de Mercately'}
-        <span style="font-size:12px;font-weight:400;color:var(--muted)">· ${res.total.toLocaleString('en-US')}</span></div>
+        <span style="font-size:12px;font-weight:400;color:var(--muted)">· <b style="color:#15803d">${((res.ctfMatriz||{}).total||0).toLocaleString('en-US')}</b> en Contifico · <b style="color:#7c4a2d">${res.total.toLocaleString('en-US')}</b> en Mercately</span></div>
       <div style="display:flex;align-items:center;gap:10px">
         <span style="font-size:11px;color:var(--muted)">${sync.enCurso?`<b style="color:var(--brown)">sincronizando · página ${sync.pagina} de ${sync.paginas||'?'} · ${(sync.guardadas||0).toLocaleString('en-US')} clientas · ${(sync.descartadas||0).toLocaleString('en-US')} sin agente ignoradas</b>`:'Actualizado '+esc(fecha)}${sync.error&&!sync.enCurso?' · <span style="color:#b91c1c">'+esc(sync.error)+'</span>':''}</span>
         ${esAdmin?`<button onclick="mcySincronizar()" ${sync.enCurso?'disabled':''} style="padding:7px 13px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer;opacity:${sync.enCurso?0.5:1}"><i class="ti ti-refresh" style="margin-right:4px"></i>Sincronizar ahora</button>`:''}

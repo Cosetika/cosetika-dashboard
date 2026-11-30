@@ -2627,10 +2627,11 @@ async function sincronizarPersonasContifico(){
         if (!p || !p.id) continue;
         if (p.es_cliente === false) continue;
         const ident = String(p.ruc || p.cedula || '').replace(/\D/g,'').substring(0,20);
-        await pool.query(`INSERT INTO contifico_personas (id, ident, nombre, telefonos, categoria, sincronizado_at)
-          VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT (id) DO UPDATE SET ident=$2, nombre=$3, telefonos=$4, categoria=$5, sincronizado_at=NOW()`,
+        await pool.query(`INSERT INTO contifico_personas (id, ident, nombre, telefonos, categoria, direccion, sincronizado_at)
+          VALUES ($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT (id) DO UPDATE SET ident=$2, nombre=$3, telefonos=$4, categoria=$5, direccion=$6, sincronizado_at=NOW()`,
           [String(p.id).substring(0,40), ident, String(p.razon_social || p.nombre_comercial || '').substring(0,300),
-           String(p.telefonos || '').substring(0,300), String(p.categoria_nombre || '').trim().substring(0,120) || null]);
+           String(p.telefonos || '').substring(0,300), String(p.categoria_nombre || '').trim().substring(0,120) || null,
+           p.direccion ? String(p.direccion).substring(0,1000) : null]);
         await pool.query('DELETE FROM contifico_tel WHERE persona_id=$1', [String(p.id)]);
         for (const t of telefonosDe(p.telefonos)) {
           await pool.query('INSERT INTO contifico_tel (tel_norm, persona_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [t, String(p.id)]);
@@ -4168,6 +4169,7 @@ async function initDB() {
         id VARCHAR(40) PRIMARY KEY, ident VARCHAR(20), nombre VARCHAR(300),
         telefonos VARCHAR(300), categoria VARCHAR(120), sincronizado_at TIMESTAMP DEFAULT NOW()
       );
+      ALTER TABLE contifico_personas ADD COLUMN IF NOT EXISTS direccion TEXT;
       CREATE TABLE IF NOT EXISTS contifico_tel (
         tel_norm VARCHAR(20) NOT NULL, persona_id VARCHAR(40) NOT NULL,
         PRIMARY KEY (tel_norm, persona_id)
@@ -11612,12 +11614,33 @@ function metricasImportacion(r){
         fuentes[x.fuente || 'ninguna'] += x.n;
         if (x.en_contifico) enContifico += x.n;
       });
-      const asesoras = Object.keys(porAsesora).sort((a,b) => (a===SIN) - (b===SIN) || porAsesora[b] - porAsesora[a]);
-      const provincias = Object.keys(porProvincia).sort((a,b) => (a==='SIN PROVINCIA') - (b==='SIN PROVINCIA') || porProvincia[b] - porProvincia[a]);
+      // Clientas de CONTIFICO (ya compraron al menos una vez), por provincia y asesora.
+      // Asesora = su categoría. Provincia: Excel de provincias (por RUC) > dirección de la
+      // ficha > provincia de su ficha de Mercately (match por teléfono) > sin provincia.
+      const mapaCatR = await mapaCategorias();
+      const nzR = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim();
+      const rc = await pool.query(`SELECT p.id, p.ident, p.categoria, p.direccion,
+          (SELECT COALESCE(et.provincia, mc.provincia) FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
+             LEFT JOIN mcy_etiquetas et ON et.cliente_id = mc.id
+            WHERE t.persona_id = p.id AND COALESCE(et.provincia, mc.provincia) IS NOT NULL LIMIT 1) AS prov_mcy
+        FROM contifico_personas p`);
+      const matrizCtf = {}, porAsesoraCtf = {}, porProvinciaCtf = {};
+      rc.rows.forEach(x => {
+        const ase = mapaCatR[String(x.categoria||'').trim().toUpperCase()] || SIN;
+        if (!alc.todo && nzR(ase) !== nzR(alc.nombre)) return;
+        const pv = resolverProvinciaCliente(x.ident, x.id, x.direccion) || x.prov_mcy || 'SIN PROVINCIA';
+        matrizCtf[pv + '|' + ase] = (matrizCtf[pv + '|' + ase] || 0) + 1;
+        porAsesoraCtf[ase] = (porAsesoraCtf[ase] || 0) + 1;
+        porProvinciaCtf[pv] = (porProvinciaCtf[pv] || 0) + 1;
+      });
+      const totA = a => (porAsesora[a]||0) + (porAsesoraCtf[a]||0), totP = p => (porProvincia[p]||0) + (porProvinciaCtf[p]||0);
+      const asesoras = [...new Set([...Object.keys(porAsesora), ...Object.keys(porAsesoraCtf)])].sort((a,b) => (a===SIN) - (b===SIN) || totA(b) - totA(a));
+      const provincias = [...new Set([...Object.keys(porProvincia), ...Object.keys(porProvinciaCtf)])].sort((a,b) => (a==='SIN PROVINCIA') - (b==='SIN PROVINCIA') || totP(b) - totP(a));
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, todo: alc.todo, asesoras, provincias, matriz, porAsesora, porProvincia,
         total: Object.values(porAsesora).reduce((a,b)=>a+b,0), fuentes, en_contifico: enContifico,
         etiquetadas: { ciudad: conCiudad, sector: conSector },
+        ctfMatriz: { matriz: matrizCtf, porAsesora: porAsesoraCtf, porProvincia: porProvinciaCtf, total: rc.rows.length ? Object.values(porAsesoraCtf).reduce((a,b)=>a+b,0) : 0 },
         ultima: await getConfigApp('mercately_ultima_sync', null), sync: MCY_SYNC,
         ctf: { ultima: await getConfigApp('contifico_personas_ultima_sync', null), sync: CTF_PERS_SYNC } }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
