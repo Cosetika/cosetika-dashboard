@@ -324,7 +324,6 @@
     <div id="nav-visitas-subs" style="max-height:0;overflow:hidden;transition:max-height 0.25s ease">
       <div class="nav-sub-item" id="navsub-visitas-plan" onclick="navGoVisitas('planificacion')"><i class="ti ti-calendar" style="font-size:13px"></i>Planificación</div>
       <div class="nav-sub-item" id="navsub-visitas-real" onclick="navGoVisitas('realizadas')"><i class="ti ti-map-2" style="font-size:13px"></i>Ciudades y sectores</div>
-      <div class="nav-sub-item" id="navsub-visitas-asignacion" onclick="navGoVisitas('asignacion')"><i class="ti ti-map-pins" style="font-size:13px"></i>Asignación</div>
       <div class="nav-sub-item" id="navsub-visitas-viaticos" onclick="navGoVisitas('viaticos')"><i class="ti ti-cash" style="font-size:13px"></i>Viáticos</div>
     </div>
 
@@ -19215,8 +19214,11 @@ async function guardarEdicionVisitaProvincia(id, btn){
 
 async function registrarVisitaProvinciaKpi(asesora, anio, mes){
   // Obtener provincias asignadas a esta asesora desde la config
-  await cargarAsesorConfig();
-  const provincias = ASESOR_DATA[asesora]?.provincias || [];
+  // Las giras ahora son las ciudades "gira" de Ciudades y sectores; si no hay, las provincias viejas
+  let provincias = [];
+  try{ const rl = await fetch('/api/asesor-lugares'); const dl = await rl.json();
+    if(dl && dl.ok) provincias = [...new Set(dl.lugares.filter(l => l.asesora === asesora && !l.sector).map(l => l.ciudad))]; }catch(e){}
+  if(!provincias.length){ await cargarAsesorConfig(); provincias = ASESOR_DATA[asesora]?.provincias || []; }
 
   let provincia;
   if(provincias.length === 0){

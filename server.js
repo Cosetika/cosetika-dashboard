@@ -4220,7 +4220,7 @@ async function initDB() {
     console.log('DB inicializada');
   } catch(e) { console.error('Error DB:', e.message); }
 }
-initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
+initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => sembrarGirasV2()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
 programarRegeneracionDiaria();
 
 // Primera carga del catálogo de lugares: capitales y ciudades principales de cada
@@ -4335,6 +4335,51 @@ async function sembrarAsesorLugares(){
     await setConfigApp('asesor_lugares_semilla_v1', new Date().toISOString());
     console.log('✓ Ciudades y sectores por asesora sembrados');
   } catch(e) { console.error('sembrarAsesorLugares:', e.message); }
+}
+
+// Las giras del panel viejo "Asignación de provincias" que eran cantones (Bucay,
+// Naranjal, La Troncal…) no entraron en la primera carga: se pasan ahora como ciudades
+// de gira, en su provincia. Una sola vez.
+const CANTON_PROV = { BUCAY:'GUAYAS', NARANJAL:'GUAYAS', DAULE:'GUAYAS', MILAGRO:'GUAYAS', 'EL TRIUNFO':'GUAYAS', PLAYAS:'GUAYAS',
+  YAGUACHI:'GUAYAS', 'EL EMPALME':'GUAYAS', DURAN:'GUAYAS', SAMBORONDON:'GUAYAS', 'LA TRONCAL':'CAÑAR', VENTANAS:'LOS RÍOS', VINCES:'LOS RÍOS',
+  QUEVEDO:'LOS RÍOS', BABAHOYO:'LOS RÍOS', CHONE:'MANABÍ', BAHIA:'MANABÍ', 'BAHIA DE CARAQUEZ':'MANABÍ', MANTA:'MANABÍ', JIPIJAPA:'MANABÍ',
+  PASAJE:'EL ORO', 'SANTA ROSA':'EL ORO', HUAQUILLAS:'EL ORO', MACHALA:'EL ORO', 'LA MANA':'COTOPAXI', SALCEDO:'COTOPAXI', BANOS:'TUNGURAHUA',
+  OTAVALO:'IMBABURA', CAYAMBE:'PICHINCHA', TULCAN:'CARCHI', SALINAS:'SANTA ELENA', 'LA LIBERTAD':'SANTA ELENA' };
+async function sembrarGirasV2(){
+  try {
+    if (await getConfigApp('asesor_lugares_giras_v2', null)) return;
+    const nz = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
+    const titulo = x => String(x||'').toLowerCase().replace(/(^|\s)(\S)/g, (m, a, l) => a + l.toUpperCase());
+    const geo = (await pool.query(`SELECT provincia, ciudad FROM geo_lugares WHERE sector = ''`)).rows;
+    const capital = {}; geo.forEach(g => { if (!capital[g.provincia]) capital[g.provincia] = g.ciudad; });
+    capital['PICHINCHA'] = 'Quito'; capital['GUAYAS'] = 'Guayaquil'; capital['MANABÍ'] = 'Portoviejo';
+    const lug = (await pool.query(`SELECT asesora, provincia, ciudad FROM asesor_lugares`)).rows;
+    const tiene = (a, c) => lug.some(l => l.asesora === a && nz(l.ciudad) === nz(c));
+    const tieneProv = (a, p) => lug.some(l => l.asesora === a && l.provincia === p);
+    const rows = (await pool.query(`SELECT asesora, provincia FROM asesor_provincias`)).rows;
+    let n = 0;
+    for (const r of rows) {
+      const t = nz(r.provincia); if (!t) continue;
+      let prov = null, ciudad = null;
+      const c = geo.find(g => nz(g.ciudad) === t);
+      if (c) { prov = c.provincia; ciudad = c.ciudad; }
+      else {
+        const p = PROVINCIAS_NOMBRE.find(x => nz(x) === t);
+        if (p) { if (tieneProv(r.asesora, p)) continue; prov = p; ciudad = capital[p]; }   // provincia ya cubierta por alguna ciudad
+        else {
+          const pc = Object.entries(CANTON_PROV).find(([k]) => nz(k) === t);
+          prov = pc ? pc[1] : (provinciaDesdeDir(t) || null);
+          ciudad = titulo(r.provincia.trim());
+        }
+      }
+      if (!prov || !ciudad || tiene(r.asesora, ciudad)) continue;
+      await pool.query(`INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,'','inicial') ON CONFLICT DO NOTHING`, [prov, ciudad]);
+      await pool.query(`INSERT INTO asesor_lugares (asesora, provincia, ciudad, sector) VALUES ($1,$2,$3,'') ON CONFLICT DO NOTHING`, [r.asesora, prov, ciudad]);
+      lug.push({ asesora: r.asesora, provincia: prov, ciudad }); n++;
+    }
+    await setConfigApp('asesor_lugares_giras_v2', new Date().toISOString());
+    console.log('✓ Giras del panel viejo pasadas a ciudades: ' + n);
+  } catch(e) { console.error('sembrarGirasV2:', e.message); }
 }
 
 const MIME = { '.html':'text/html','.js':'application/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.ico':'image/x-icon' };
@@ -11888,6 +11933,15 @@ function metricasImportacion(r){
         if (sector) await pool.query(`DELETE FROM asesor_lugares WHERE asesora=$1 AND provincia=$2 AND ciudad=$3 AND sector=$4`, [asesora, provincia, ciudad, sector]);
         else if (b.solo_ciudad) await pool.query(`DELETE FROM asesor_lugares WHERE asesora=$1 AND provincia=$2 AND ciudad=$3 AND sector=''`, [asesora, provincia, ciudad]);
         else await pool.query(`DELETE FROM asesor_lugares WHERE asesora=$1 AND provincia=$2 AND ciudad=$3`, [asesora, provincia, ciudad]);
+        // Cobertura de provincias (la usan otros paneles): se quita esa ciudad/cantón, y la
+        // provincia si a la asesora ya no le queda ninguna ciudad ahí
+        if (!sector) {
+          try {
+            await pool.query(`DELETE FROM asesor_provincias WHERE asesora=$1 AND UPPER(unaccent_simple(provincia)) = UPPER(unaccent_simple($2))`, [asesora, ciudad]);
+            const quedan = await pool.query(`SELECT 1 FROM asesor_lugares WHERE asesora=$1 AND provincia=$2 LIMIT 1`, [asesora, provincia]);
+            if (!quedan.rows.length) await pool.query(`DELETE FROM asesor_provincias WHERE asesora=$1 AND UPPER(unaccent_simple(provincia)) = UPPER(unaccent_simple($2))`, [asesora, provincia]);
+          } catch(e) {}
+        }
         res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true })); return;
       }
       // Se usa (o se crea) la forma del catálogo, para no duplicar con otras tildes
