@@ -9750,7 +9750,7 @@ async function renderPlanificacion(){
               <th style="padding:8px 6px;text-align:center;font-size:10px;color:var(--muted);width:34px">#</th>
               <th style="padding:8px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;width:130px">Día</th>
               <th style="padding:8px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;width:130px">Ciudad</th>
-              <th style="padding:8px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Sector</th>
+              <th style="padding:8px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;min-width:240px">Sector</th>
               <th style="padding:8px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;min-width:160px">Nombre del cliente</th>
               <th style="padding:8px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;width:160px;min-width:160px">Observaciones</th>
               <th style="padding:8px 10px;text-align:center;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;width:70px">Visitado</th>
@@ -10063,9 +10063,16 @@ function planCeldaSector(row, i){
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
   const prov = row._prov || _planProvDeCiudad(row.ciudad);
   if(!row.ciudad){
-    // Filas viejas sin ciudad: el sector escrito se conserva tal cual
-    return row.sector ? `<select class="plan-sector" disabled style="width:100%;padding:5px 6px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;background:#faf9f8;color:var(--muted)"><option value="${e(row.sector)}">${e(row.sector)}</option></select>`
-                      : `<select class="plan-sector" disabled style="width:100%;padding:5px 6px;border:0.5px solid var(--border);border-radius:5px;font-size:11px;background:#faf9f8;color:#b8b0a4"><option value="">escoge ciudad</option></select>`;
+    // Sin ciudad todavía: se puede escoger directo uno de SUS sectores (agrupados por
+    // ciudad) y la ciudad se llena sola. Un sector viejo escrito a mano se conserva.
+    const porCiudad = {};
+    (window._planLugares||[]).filter(l => l.sector).forEach(l => { (porCiudad[l.provincia+'|'+l.ciudad] = porCiudad[l.provincia+'|'+l.ciudad] || []).push(l.sector); });
+    let o = `<option value="">${Object.keys(porCiudad).length ? '— sector —' : 'escoge ciudad'}</option>`;
+    Object.entries(porCiudad).forEach(([k, l]) => {
+      o += `<optgroup label="${e(k.split('|')[1])}">${l.sort((a,b)=>a.localeCompare(b,'es')).map(sc => `<option value="${e(k+'|'+sc)}">${e(sc)}</option>`).join('')}</optgroup>`;
+    });
+    if(row.sector) o += `<option value="${e(row.sector)}" selected>${e(row.sector)}</option>`;
+    return `<select class="plan-sector" onchange="planCambioSector(${i},this)" style="width:100%;min-width:220px;padding:5px 6px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none;background:white">${o}</select>`;
   }
   const mios = (window._planLugares||[]).filter(l => l.ciudad === row.ciudad && l.sector).map(l => l.sector);
   const todos = (g.sectores[prov+'|'+row.ciudad] || []).filter(sc => !mios.includes(sc));
@@ -10074,7 +10081,7 @@ function planCeldaSector(row, i){
   if(todos.length) opts += `<optgroup label="${mios.length?'Otros sectores':'Sectores'}">${todos.map(sc => `<option value="${e(sc)}" ${sc===row.sector?'selected':''}>${e(sc)}</option>`).join('')}</optgroup>`;
   if(row.sector && !mios.includes(row.sector) && !todos.includes(row.sector)) opts += `<option value="${e(row.sector)}" selected>${e(row.sector)}</option>`;
   opts += '<option value="__nuevo">＋ Nuevo sector…</option>';
-  return `<select class="plan-sector" onchange="planCambioSector(${i},this)" style="width:100%;padding:5px 6px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none;background:white">${opts}</select>`;
+  return `<select class="plan-sector" onchange="planCambioSector(${i},this)" style="width:100%;min-width:220px;padding:5px 6px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none;background:white">${opts}</select>`;
 }
 function planRepintarLugar(i){
   const tr = document.getElementById('plan-row-'+i); if(!tr) return;
@@ -10096,6 +10103,12 @@ async function planCambioSector(i, sel){
       const l = await mcyCrearLugar(prov, planRows[i].ciudad, nombre);
       planRows[i].sector = l.sector;
     }catch(e){ alert('No se pudo crear: ' + e.message); }
+    planRepintarLugar(i); return;
+  }
+  // Escogido sin ciudad: el valor trae "PROVINCIA|Ciudad|Sector"
+  const partes = String(sel.value||'').split('|');
+  if(partes.length === 3){
+    planRows[i]._prov = partes[0]; planRows[i].ciudad = partes[1]; planRows[i].sector = partes[2];
     planRepintarLugar(i); return;
   }
   planRows[i].sector = sel.value;
