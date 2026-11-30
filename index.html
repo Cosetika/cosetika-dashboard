@@ -9700,6 +9700,8 @@ async function renderPlanificacion(){
   setTimeout(()=>{ const dbgEl = document.getElementById('plan-debug-info'); if(dbgEl) dbgEl.textContent = window._planDebugInfo || ''; }, 80);
   window._metaVisitasActual = metaVisitas;
   setTimeout(() => actualizarKpisPlan(), 50);
+  window._planOtras = {};
+  setTimeout(() => planMarcarDuenas(), 120);
 
   document.getElementById('visitas-content').innerHTML = `
     <!-- META HEADER -->
@@ -9867,6 +9869,7 @@ function renderPlanRow(row, i, weekDayNames){
       <button type="button" title="Clienta nueva: crearla en Mercately" onclick="planNuevaClienta(${i})"
         style="flex-shrink:0;width:28px;height:28px;border-radius:6px;border:1px solid #b7dfc4;background:#f0fdf4;color:#15803d;cursor:pointer;display:flex;align-items:center;justify-content:center"><i class="ti ti-user-plus" style="font-size:14px"></i></button>
       </div>
+      <div class="plan-duena" style="font-size:10px;color:#dc2626;font-weight:600;margin-top:2px">${planTextoDuena(row)}</div>
     </td>
     <td style="padding:5px 8px">
       <input type="text" class="plan-obs" value="${(row.observaciones||'').replace(/"/g,'&quot;')}" oninput="planRows[${i}].observaciones=this.value" onchange="autoGuardarPlanificacion()" placeholder="Observaciones"
@@ -9902,6 +9905,13 @@ function planElegirCliente(i, el){
   const v = String(el.value||'').replace(/\s+/g,' ').trim();
   if(!v || !lista.length){ planRows[i].cliente = v; actualizarKpisPlan(); return; }
   const c = lista.find(x => x.nombre.toUpperCase() === v.toUpperCase());
+  const otra = (window._planOtras||{})[v.toUpperCase()];
+  if(!c && otra){
+    // De otra asesora: se deja planificar, con aviso en rojo
+    planRows[i].cliente = v; planRows[i]._duena = otra;
+    const d = document.querySelector('#plan-row-'+i+' .plan-duena'); if(d) d.innerHTML = planTextoDuena(planRows[i]);
+    actualizarKpisPlan(); return;
+  }
   if(!c){
     el.style.borderColor = '#dc2626';
     alert('"' + v + '" no está entre las clientas asignadas a esta asesora.\n\nEscribe parte del nombre y escoge una de la lista.');
@@ -9910,7 +9920,8 @@ function planElegirCliente(i, el){
     return;
   }
   el.value = c.nombre; el.style.borderColor = 'var(--border)';
-  planRows[i].cliente = c.nombre;
+  planRows[i].cliente = c.nombre; planRows[i]._duena = '';
+  { const d = document.querySelector('#plan-row-'+i+' .plan-duena'); if(d) d.innerHTML = ''; }
   // Si la clienta ya tiene ciudad/sector etiquetados (Mercately), se llenan solos
   if(c.ciudad_tag && !planRows[i].ciudad){
     planRows[i].ciudad = c.ciudad_tag; planRows[i]._prov = c.provincia_tag;
@@ -9942,13 +9953,40 @@ function planBuscarCliente(i, el){
   box.style.cssText = `position:fixed;left:${r.left}px;top:${r.bottom+2}px;width:${Math.max(r.width,300)}px;max-height:300px;overflow-y:auto;background:white;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:300;font-size:12px`;
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
   window._pcRes = res; window._pcSel = res.length ? 0 : null; window._pcFila = i; window._pcEl = el;
+  // Clientas de otras asesoras (se buscan en el servidor al escribir 3+ letras)
+  clearTimeout(window._pcTimer);
+  if(q.length >= 3){
+    window._pcTimer = setTimeout(async () => {
+      try{
+        const r = await fetch('/api/planificacion/buscar-clientes?q=' + encodeURIComponent(el.value.trim()));
+        const d = await r.json();
+        if(!d.ok || window._pcEl !== el || !document.getElementById('plan-busca')) return;
+        const mias = window._planClientesSet || new Set();
+        const yo = _pcNz(window._planAsesoraActual);
+        const otras = (d.clientes||[]).filter(c => !mias.has(c.nombre.toUpperCase()) && _pcNz(c.asesora) !== yo).slice(0, 25)
+          .map(c => ({ nombre: c.nombre, ciudad: c.ciudad, sector_tag: c.sector, _otra: c.asesora }));
+        if(!otras.length) return;
+        const base = window._pcRes.filter(c => !c._otra);
+        window._pcRes = base.concat(otras);
+        const box = document.getElementById('plan-busca');
+        box.querySelectorAll('.pc-otras').forEach(x => x.remove());
+        box.insertAdjacentHTML('beforeend', `<div class="pc-otras" style="padding:6px 10px;font-size:10px;color:#dc2626;background:#fef2f2;border-top:1px solid #fecaca;font-weight:600">De otras asesoras</div>`
+          + otras.map((c, j) => { const k = base.length + j; return `<div class="pc-op pc-otras" data-k="${k}" onmousedown="event.preventDefault();planTomarCliente(${k})" onmouseover="planMarcarOp(${k})"
+              style="padding:7px 10px;cursor:pointer;border-bottom:0.5px solid #f6f3ef;background:white">
+              <div style="font-weight:500">${e(c.nombre)}</div>
+              <div style="font-size:10px;color:#dc2626;font-weight:600">Cliente de ${e(String(c._otra||'').split(',')[0])}${c.ciudad?' <span style="color:var(--muted);font-weight:400">· '+e(c.ciudad)+'</span>':''}</div></div>`; }).join(''));
+        box.querySelector('.pc-vacio')?.remove();
+        if(window._pcSel == null) planMarcarOp(0);
+      }catch(e){}
+    }, 300);
+  }
   const titulo = !toks.length ? (ciu ? `Clientas en ${e(row.ciudad)}${row.sector?' · '+e(row.sector):''} — escribe para buscar entre todas` : `Escribe para buscar entre las ${lista.length.toLocaleString('en-US')} clientas`) : `${res.length===60?'60+':res.length} resultado${res.length===1?'':'s'}`;
   box.innerHTML = `<div style="padding:6px 10px;font-size:10px;color:var(--muted);border-bottom:1px solid #f3f0ec;position:sticky;top:0;background:white">${titulo}</div>`
     + (res.length ? res.map((c,k) => `<div class="pc-op" data-k="${k}" onmousedown="event.preventDefault();planTomarCliente(${k})"
         style="padding:7px 10px;cursor:pointer;border-bottom:0.5px solid #f6f3ef;background:${k===0?'#fdf6f0':'white'}" onmouseover="planMarcarOp(${k})">
         <div style="font-weight:500">${e(c.nombre)}</div>
         ${(c.ciudad_tag||c.ciudad||c.sector_tag)?`<div style="font-size:10px;color:var(--muted)">${e(c.ciudad_tag||c.ciudad)}${c.sector_tag?' · '+e(c.sector_tag):''}</div>`:''}</div>`).join('')
-      : `<div style="padding:10px;color:var(--muted)">${toks.length?'Ninguna clienta con ese nombre. Si es nueva, créala con el botón verde.':'No hay clientas etiquetadas en esta ciudad todavía: escribe parte del nombre.'}</div>`);
+      : `<div class="pc-vacio" style="padding:10px;color:var(--muted)">${toks.length?'Ninguna clienta tuya con ese nombre (buscando en las demás…). Si es nueva, créala con el botón verde.':'No hay clientas etiquetadas en esta ciudad todavía: escribe parte del nombre.'}</div>`);
 }
 function planMarcarOp(k){
   window._pcSel = k;
@@ -9957,6 +9995,7 @@ function planMarcarOp(k){
 function planTomarCliente(k){
   const c = (window._pcRes||[])[k], el = window._pcEl, i = window._pcFila;
   if(!c || !el) return;
+  if(c._otra) (window._planOtras = window._planOtras || {})[c.nombre.toUpperCase()] = c._otra;
   el.value = c.nombre;
   planCerrarBusqueda();
   planElegirCliente(i, el);
@@ -9968,6 +10007,31 @@ function planTeclaCliente(ev, i, el){
   else if(ev.key === 'ArrowUp'){ ev.preventDefault(); planMarcarOp(Math.max(0, (window._pcSel??1)-1)); box.querySelector(`.pc-op[data-k="${window._pcSel}"]`)?.scrollIntoView({block:'nearest'}); }
   else if(ev.key === 'Enter' && window._pcSel != null){ ev.preventDefault(); planTomarCliente(window._pcSel); }
   else if(ev.key === 'Escape'){ planCerrarBusqueda(); }
+}
+
+function planTextoDuena(row){
+  if(!row || !row._duena) return '';
+  const n = String(row._duena).split(',')[0].trim();
+  return `<i class="ti ti-alert-triangle" style="font-size:11px"></i> Cliente de ${String(n).replace(/</g,'&lt;')} — cámbiala a tu nombre en Mercately`;
+}
+// Al abrir la semana: de quién son las clientas planificadas que no están en la lista propia
+async function planMarcarDuenas(){
+  const mias = window._planClientesSet || new Set();
+  if(!(window._planClientes||[]).length) return;
+  const ajenas = [...new Set(planRows.map(r => String(r.cliente||'').trim()).filter(n => n && !mias.has(n.toUpperCase())))];
+  if(!ajenas.length) return;
+  try{
+    const r = await fetch('/api/planificacion/duenas', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ nombres: ajenas }) });
+    const d = await r.json(); if(!d.ok) return;
+    const yo = _pcNz(window._planAsesoraActual);
+    planRows.forEach((row, i) => {
+      const du = d.duenas[String(row.cliente||'').trim().toUpperCase()];
+      if(du && _pcNz(du) !== yo){
+        row._duena = du; (window._planOtras = window._planOtras || {})[String(row.cliente).trim().toUpperCase()] = du;
+        const el = document.querySelector('#plan-row-'+i+' .plan-duena'); if(el) el.innerHTML = planTextoDuena(row);
+      }
+    });
+  }catch(e){}
 }
 
 // ── Clienta nueva desde la planificación: se crea en Mercately con la asesora como agente ──

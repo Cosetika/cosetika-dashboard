@@ -12078,6 +12078,46 @@ function metricasImportacion(r){
     return;
   }
 
+  // Planificación: buscar clientas de OTRAS asesoras (se permite planificarlas, pero la
+  // app avisa de quién son para que la asesora la pase a su nombre en Mercately).
+  async function clientasConDuena(condMcy, condCtf, parExtra, limite){
+    const b = await mcyBaseSQL();
+    const par = b.params.concat(parExtra);
+    const r1 = await pool.query(`${b.sql} SELECT nombre, asesora, COALESCE(ciudad, ciudad_mcy) AS ciudad, sector FROM base WHERE ${condMcy} LIMIT ${limite}`, par);
+    const mapa = await mapaCategoriasKey();
+    const r2 = await pool.query(`SELECT nombre, categoria FROM contifico_personas WHERE ${condCtf} LIMIT ${limite}`, parExtra.map((x, k) => x)).catch(() => ({ rows: [] }));
+    const out = new Map();
+    r1.rows.forEach(x => { const k = String(x.nombre||'').trim().toUpperCase(); if (k && !out.has(k)) out.set(k, { nombre: String(x.nombre).trim(), asesora: x.asesora, ciudad: x.ciudad || '', sector: x.sector || '' }); });
+    r2.rows.forEach(x => { const k = String(x.nombre||'').trim().toUpperCase(); if (k && !out.has(k)) out.set(k, { nombre: String(x.nombre).trim(), asesora: mapa[catKey(x.categoria)] || 'Sin asesora', ciudad: '', sector: '' }); });
+    return [...out.values()];
+  }
+  if (urlPath === '/api/planificacion/buscar-clientes' && req.method === 'GET') {
+    try {
+      const q = String(urlObj.searchParams.get('q') || '').trim();
+      const toks = q.split(/\s+/).filter(t => t.length >= 2).slice(0, 4);
+      if (!toks.length || q.length < 3) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes:[] })); return; }
+      // Desplazamiento: en base van $1,$2 (mapas); los tokens empiezan en $3. En la
+      // consulta de Contifico los tokens empiezan en $1.
+      const condM = toks.map((t, k) => `UPPER(unaccent_simple(nombre)) LIKE '%' || UPPER(unaccent_simple($${k + 3})) || '%'`).join(' AND ');
+      const condC = toks.map((t, k) => `UPPER(unaccent_simple(nombre)) LIKE '%' || UPPER(unaccent_simple($${k + 1})) || '%'`).join(' AND ');
+      const lista = await clientasConDuena(condM, condC, toks, 40);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes: lista.slice(0, 40) }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // De quién es cada clienta (para marcar en rojo las ya planificadas de otra asesora)
+  if (urlPath === '/api/planificacion/duenas' && req.method === 'POST') {
+    try {
+      const b = await bodyJSON(req);
+      const nombres = [...new Set((b.nombres || []).map(x => String(x||'').trim().toUpperCase()).filter(Boolean))].slice(0, 80);
+      if (!nombres.length) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, duenas:{} })); return; }
+      const lista = await clientasConDuena(`UPPER(TRIM(nombre)) = ANY($3::text[])`, `UPPER(TRIM(nombre)) = ANY($1::text[])`, [nombres], 200);
+      const duenas = {}; lista.forEach(x => { duenas[x.nombre.toUpperCase()] = x.asesora; });
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, duenas }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   // Clientas asignadas a una asesora, para escoger en Planificación de visitas:
   //   · las fichas de Contifico cuya categoría es de ella (asignación actualizada)
   //   · las de Mercately que son de ella por agente y no tienen categoría en Contifico
