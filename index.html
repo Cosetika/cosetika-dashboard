@@ -14070,11 +14070,14 @@ async function renderMercatelyCli(){
   const C = res.ctfMatriz || { matriz:{}, porAsesora:{}, porProvincia:{}, total:0 };
   const fmt = n => (n||0).toLocaleString('en-US');
   const VERDE = '#15803d', CAFE = 'var(--brown)';
-  const par = (nc, nm, btnM) => `<div style="display:flex;flex-direction:column;align-items:center;gap:2px;line-height:1.15">
-      <span title="Contifico: ya compraron" style="font-size:11px;font-weight:700;color:${nc?VERDE:'#d6d0c8'}">${nc?fmt(nc):'·'}</span>
-      ${btnM}</div>`;
+  // Contifico (verde) a la izquierda, Mercately (café) a la derecha
+  const par = (nc, nm, btnM) => `<div style="display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap">
+      <span title="Contifico: ya compraron" style="min-width:34px;text-align:right;font-size:11px;font-weight:700;color:${nc?VERDE:'#d6d0c8'}">${nc?fmt(nc):'0'}</span>
+      <span style="color:#e5e0d8">|</span>
+      <span style="min-width:40px;text-align:left">${btnM}</span></div>`;
   const matriz = `<div class="card" style="padding:0;overflow:hidden;margin-bottom:12px">
     <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border);font-size:11px;color:var(--muted)">
+      <span>En cada cuadro: <b style="color:${VERDE}">Contifico</b> | <b style="color:#7c4a2d">Mercately</b></span>
       <span><b style="color:${VERDE}">■ Contifico</b> = clientas que ya compraron al menos una vez</span>
       <span><b style="color:#7c4a2d">■ Mercately</b> = clientas + potenciales visitadas que aún no compran (toca el número para ver la lista)</span>
     </div>

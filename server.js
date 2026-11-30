@@ -2630,7 +2630,9 @@ async function sincronizarPersonasContifico(){
         await pool.query(`INSERT INTO contifico_personas (id, ident, nombre, telefonos, categoria, direccion, sincronizado_at)
           VALUES ($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT (id) DO UPDATE SET ident=$2, nombre=$3, telefonos=$4, categoria=$5, direccion=$6, sincronizado_at=NOW()`,
           [String(p.id).substring(0,40), ident, String(p.razon_social || p.nombre_comercial || '').substring(0,300),
-           String(p.telefonos || '').substring(0,300), String(p.categoria_nombre || '').trim().substring(0,120) || null,
+           String(p.telefonos || '').substring(0,300),
+           String(p.categoria_nombre || (p.categoria && typeof p.categoria === 'object' ? p.categoria.nombre : '') ||
+                  (p.categoria_id && categoriasContifico[p.categoria_id]) || '').trim().substring(0,120) || null,
            p.direccion ? String(p.direccion).substring(0,1000) : null]);
         await pool.query('DELETE FROM contifico_tel WHERE persona_id=$1', [String(p.id)]);
         for (const t of telefonosDe(p.telefonos)) {
@@ -4177,6 +4179,9 @@ async function initDB() {
       CREATE INDEX IF NOT EXISTS idx_ctel ON contifico_tel(tel_norm);
       CREATE OR REPLACE FUNCTION unaccent_simple(t text) RETURNS text AS $f$
         SELECT translate(COALESCE(t,''), 'áéíóúÁÉÍÓÚñÑüÜ', 'aeiouAEIOUnNuU') $f$ LANGUAGE sql IMMUTABLE;
+      -- Código de categoría comparable: "Ase. DanielaV" = "ASE.DANIELAV" = "ase danielav"
+      CREATE OR REPLACE FUNCTION cat_key(t text) RETURNS text AS $f$
+        SELECT regexp_replace(UPPER(unaccent_simple(t)), '[^A-Z0-9]', '', 'g') $f$ LANGUAGE sql IMMUTABLE;
       -- Catálogo único Provincia → Ciudad → Sector (sector '' = la fila de la ciudad)
       CREATE TABLE IF NOT EXISTS geo_lugares (
         id SERIAL PRIMARY KEY, provincia VARCHAR(60) NOT NULL, ciudad VARCHAR(120) NOT NULL,
@@ -9649,6 +9654,13 @@ function metricasImportacion(r){
   //
   // El mapa código → asesora se guarda en app_config.categorias_asesora, así que cuando
   // entra alguien nuevo se cambia a dónde apunta el código y la cartera se mueve entera.
+  // Mismo mapa, con la clave sin espacios/puntos/tildes (igual que cat_key() en SQL)
+  const catKey = t => String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  async function mapaCategoriasKey(){
+    const m = await mapaCategorias(), out = {};
+    Object.entries(m).forEach(([k,v]) => { const kk = catKey(k); if (kk) out[kk] = v; });
+    return out;
+  }
   async function mapaCategorias(){
     try {
       const raw = await getConfigApp('categorias_asesora', null);
@@ -11512,7 +11524,7 @@ function metricasImportacion(r){
   //   2) Si no, el agente asignado en Mercately, si está enlazado a una asesora.
   //   3) Si no, "Sin asesora".
   async function mcyBaseSQL(){
-    const mapaCat = await mapaCategorias();                 // { "ASE. DANIELAV": "Daniela Villegas" }
+    const mapaCat = await mapaCategoriasKey();              // { "ASEDANIELAV": "Daniela Villegas" }
     const mapaAg  = await mcyMapaAgentes();                 // { "40235": "Daniela Villegas" }
     const sql = `WITH base AS (
       SELECT mc.id, mc.nombre, mc.telefono, mc.tel_norm, mc.email, mc.id_number, mc.estado, mc.direccion,
@@ -11521,8 +11533,8 @@ function metricasImportacion(r){
         COALESCE(et.provincia, mc.provincia) AS provincia,
         CASE WHEN et.provincia IS NOT NULL THEN 'app' ELSE mc.prov_fuente END AS prov_fuente,
         ct.categoria AS cat_ctf, ct.nombre AS nombre_ctf,
-        COALESCE($1::jsonb ->> UPPER(TRIM(ct.categoria)), $2::jsonb ->> mc.agent_id, 'Sin asesora') AS asesora,
-        CASE WHEN $1::jsonb ->> UPPER(TRIM(ct.categoria)) IS NOT NULL THEN 'contifico'
+        COALESCE($1::jsonb ->> cat_key(ct.categoria), $2::jsonb ->> mc.agent_id, 'Sin asesora') AS asesora,
+        CASE WHEN $1::jsonb ->> cat_key(ct.categoria) IS NOT NULL THEN 'contifico'
              WHEN $2::jsonb ->> mc.agent_id IS NOT NULL THEN 'mercately' END AS fuente_asesora,
         (ct.id IS NOT NULL) AS en_contifico
       FROM mercately_clientes mc
@@ -11617,7 +11629,7 @@ function metricasImportacion(r){
       // Clientas de CONTIFICO (ya compraron al menos una vez), por provincia y asesora.
       // Asesora = su categoría. Provincia: Excel de provincias (por RUC) > dirección de la
       // ficha > provincia de su ficha de Mercately (match por teléfono) > sin provincia.
-      const mapaCatR = await mapaCategorias();
+      const mapaCatR = await mapaCategoriasKey();
       const nzR = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim();
       const rc = await pool.query(`SELECT p.id, p.ident, p.categoria, p.direccion,
           (SELECT COALESCE(et.provincia, mc.provincia) FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
@@ -11626,7 +11638,7 @@ function metricasImportacion(r){
         FROM contifico_personas p`);
       const matrizCtf = {}, porAsesoraCtf = {}, porProvinciaCtf = {};
       rc.rows.forEach(x => {
-        const ase = mapaCatR[String(x.categoria||'').trim().toUpperCase()] || SIN;
+        const ase = mapaCatR[catKey(x.categoria)] || SIN;
         if (!alc.todo && nzR(ase) !== nzR(alc.nombre)) return;
         const pv = resolverProvinciaCliente(x.ident, x.id, x.direccion) || x.prov_mcy || 'SIN PROVINCIA';
         matrizCtf[pv + '|' + ase] = (matrizCtf[pv + '|' + ase] || 0) + 1;
@@ -11781,7 +11793,7 @@ function metricasImportacion(r){
           (SELECT mc.ciudad FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
             WHERE t.persona_id = p.id AND COALESCE(mc.ciudad,'') <> '' LIMIT 1) AS ciudad,
           p.telefonos AS telefono, 'contifico' AS fuente FROM contifico_personas p
-         WHERE UPPER(unaccent_simple($1::jsonb ->> UPPER(TRIM(p.categoria)))) = UPPER(unaccent_simple($${k}))`, par);
+         WHERE UPPER(unaccent_simple($1::jsonb ->> cat_key(p.categoria))) = UPPER(unaccent_simple($${k}))`, par);
       // Sin repetir nombres (la misma clienta puede venir de los dos lados)
       const vistos = new Map();
       r.rows.forEach(x => {
@@ -11825,6 +11837,20 @@ function metricasImportacion(r){
           ORDER BY provincia NULLS LAST, ciudad NULLS LAST, nombre LIMIT 100 OFFSET ${(pagina - 1) * 100}`, par);
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, total, pagina, paginas: Math.ceil(total / 100), clientes: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Diagnóstico: qué categorías trajo Contifico y a qué asesora apunta cada una
+  if (urlPath === '/api/mercately/diag-categorias' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const mapa = await mapaCategoriasKey();
+      const r = await pool.query(`SELECT COALESCE(categoria,'(vacía)') AS categoria, COUNT(*)::int n FROM contifico_personas GROUP BY 1 ORDER BY 2 DESC LIMIT 60`);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, fichas: (await pool.query('SELECT COUNT(*)::int n FROM contifico_personas')).rows[0].n,
+        categorias_en_contifico: r.rows.map(x => ({ ...x, asesora: mapa[catKey(x.categoria)] || '— sin enlazar —' })),
+        mapa_de_la_app: await mapaCategorias() }, null, 2));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
