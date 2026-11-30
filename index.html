@@ -294,7 +294,7 @@
     </div>
     <div id="nav-clientes-subs" style="max-height:0;overflow:hidden;transition:max-height 0.25s ease">
       <div class="nav-sub-item" id="navsub-cxc" onclick="navGoCxc()"><i class="ti ti-cash-banknote" style="font-size:13px"></i>CXC</div>
-      <div class="nav-sub-item" id="navsub-mercately" onclick="navGoMercately()"><i class="ti ti-brand-whatsapp" style="font-size:13px"></i>Mercately</div>
+      <div class="nav-sub-item" id="navsub-mercately" onclick="navGoMercately()"><i class="ti ti-database" style="font-size:13px"></i>Base de Datos</div>
       <div class="nav-sub-item" id="navsub-asignacion" onclick="navGoAsignacion()"><i class="ti ti-arrows-shuffle" style="font-size:13px"></i>Asignación</div>
       <div class="nav-sub-item" id="navsub-cpf" onclick="navSetSubtab('cpf')"><i class="ti ti-user-dollar" style="font-size:13px"></i>Compras</div>
       <div class="nav-sub-item" id="navsub-prov" onclick="navSetSubtab('prov')"><i class="ti ti-map-pin" style="font-size:13px"></i>Provincia</div>
@@ -796,7 +796,7 @@ function navSetMod(mod){
 const MOD_LABELS = {
   ventas:'Inicio', visitas:'Visitas', kpis:'KPIs',
   inventario:'Inventario', reportes:'Reportes', config:'Configuración', documentos:'Documentos', nsos:'NSOs', referidos:'Referidos', institutos_cli:'Institutos', bodegas:'Bodegas', lotes:'Caducidad', testers_inv:'Testers',
-  capacitaciones:'Capacitaciones', institutos:'Institutos', cxc:'CXC', mercately_cli:'Mercately', asignacion:'Asignación', cartera_cli:'Cartera asignada', seguimiento_cli:'Seguimiento',
+  capacitaciones:'Capacitaciones', institutos:'Institutos', cxc:'CXC', mercately_cli:'Base de Datos', asignacion:'Asignación', cartera_cli:'Cartera asignada', seguimiento_cli:'Seguimiento',
   giras:'Giras a Provincias', casas_abiertas:'Casas Abiertas',
   'visitas-plan':'Planificación Visitas'
 };
@@ -4203,7 +4203,7 @@ async function renderConfig(){
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Puede subir y eliminar PDFs en el panel de Documentos">Subir<br>documentos</th>
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Ve las clientas de TODAS las asesoras en Clientes: Compras, Provincia, Cartera asignada, Seguimiento y CXC.">Ver todas<br>las clientes</th>
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Ve la cartera por cobrar de TODAS las asesoras en el panel CXC. Sin esto, cada quien ve solo la suya.">Toda<br>la CXC</th>
-              <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Ve las clientas de TODAS las asesoras en el panel Mercately. Sin esto, cada asesora ve solo las suyas.">Mercately<br>todas</th>
+              <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Ve las clientas de TODAS las asesoras en Clientes → Base de Datos. Sin esto, cada asesora ve solo las suyas.">Base de<br>Datos todas</th>
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Entra al panel de Configuración (credenciales, permisos, equipos, respaldos). Solo aplica a los admin.">Configu-<br>ración</th>
             </tr></thead>
             <tbody>
@@ -14551,7 +14551,7 @@ async function renderMercatelyCli(){
 
   main.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
-      <div style="font-size:16px;font-weight:600"><i class="ti ti-brand-whatsapp" style="margin-right:8px;color:var(--brown)"></i>${res.todo?'Clientas de Mercately':'Mis clientas de Mercately'}
+      <div style="font-size:16px;font-weight:600"><i class="ti ti-database" style="margin-right:8px;color:var(--brown)"></i>${res.todo?'Base de Datos':'Mi Base de Datos'}
         <span style="font-size:12px;font-weight:400;color:var(--muted)">· <b style="color:#15803d">${((res.ctfMatriz||{}).total||0).toLocaleString('en-US')}</b> en Contifico · <b style="color:#7c4a2d">${res.total.toLocaleString('en-US')}</b> en Mercately</span></div>
       <div style="display:flex;align-items:center;gap:10px">
         <span style="font-size:11px;color:var(--muted)">${sync.enCurso?`<b style="color:var(--brown)">sincronizando · página ${sync.pagina} de ${sync.paginas||'?'} · ${(sync.guardadas||0).toLocaleString('en-US')} clientas · ${(sync.descartadas||0).toLocaleString('en-US')} sin agente ignoradas</b>`:'Actualizado '+esc(fecha)}${sync.error&&!sync.enCurso?' · <span style="color:#b91c1c">'+esc(sync.error)+'</span>':''}</span>

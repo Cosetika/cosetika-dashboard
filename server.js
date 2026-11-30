@@ -4234,7 +4234,7 @@ async function initDB() {
     console.log('DB inicializada');
   } catch(e) { console.error('Error DB:', e.message); }
 }
-initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => sembrarGirasV2()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
+initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => sembrarGirasV2()).then(() => etiquetasDesdePlanificacionInicial()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
 programarRegeneracionDiaria();
 
 // Primera carga del catálogo de lugares: capitales y ciudades principales de cada
@@ -4394,6 +4394,52 @@ async function sembrarGirasV2(){
     await setConfigApp('asesor_lugares_giras_v2', new Date().toISOString());
     console.log('✓ Giras del panel viejo pasadas a ciudades: ' + n);
   } catch(e) { console.error('sembrarGirasV2:', e.message); }
+}
+
+// Ciudad/sector de la planificación → etiqueta de la clienta en la Base de Datos.
+// La clienta se busca por nombre en Mercately o, si el nombre es el de Contifico, por el
+// teléfono de su ficha. Si la fila trae sector, manda; si trae solo ciudad y la clienta ya
+// tenía esa ciudad con sector, no se le borra el sector.
+async function etiquetarDesdePlanificacion(filas, quien){
+  const conLugar = (filas || []).filter(f => f && String(f.cliente||'').trim() && String(f.ciudad||'').trim());
+  if (!conLugar.length) return 0;
+  let n = 0;
+  for (const f of conLugar) {
+    const nombre = String(f.cliente).trim(), ciudad = String(f.ciudad).trim(), sector = String(f.sector||'').trim();
+    const g = await pool.query(`SELECT provincia, ciudad FROM geo_lugares WHERE sector = '' AND UPPER(unaccent_simple(ciudad)) = UPPER(unaccent_simple($1)) LIMIT 1`, [ciudad]);
+    if (!g.rows.length) continue;
+    const { provincia } = g.rows[0], ciu = g.rows[0].ciudad;
+    let sec = null;
+    if (sector) {
+      const gs = await pool.query(`SELECT sector FROM geo_lugares WHERE provincia=$1 AND ciudad=$2 AND UPPER(unaccent_simple(sector)) = UPPER(unaccent_simple($3)) LIMIT 1`, [provincia, ciu, sector]);
+      sec = gs.rows.length ? gs.rows[0].sector : null;
+    }
+    const ids = (await pool.query(`
+      SELECT id FROM mercately_clientes WHERE UPPER(TRIM(nombre)) = UPPER($1)
+      UNION
+      SELECT mc.id FROM contifico_personas p JOIN contifico_tel t ON t.persona_id = p.id JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
+       WHERE UPPER(TRIM(p.nombre)) = UPPER($1)`, [nombre])).rows.map(r => r.id);
+    for (const id of ids.slice(0, 3)) {
+      await pool.query(`INSERT INTO mcy_etiquetas (cliente_id, provincia, ciudad, sector, actualizado_por, actualizado_at)
+        VALUES ($1,$2,$3,$4,$5,NOW())
+        ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3,
+          sector = CASE WHEN $4::text IS NOT NULL THEN $4::text WHEN mcy_etiquetas.ciudad = $3 THEN mcy_etiquetas.sector ELSE NULL END,
+          actualizado_por=$5, actualizado_at=NOW()`, [id, provincia, ciu, sec, quien || '']);
+      n++;
+    }
+  }
+  return n;
+}
+// Una vez: lo ya planificado con ciudad/sector pasa a la Base de Datos
+async function etiquetasDesdePlanificacionInicial(){
+  try {
+    if (await getConfigApp('etiquetas_desde_plan_v1', null)) return;
+    const r = await pool.query(`SELECT asesora, cliente, ciudad, sector FROM planificacion
+      WHERE COALESCE(ciudad,'') <> '' AND COALESCE(cliente,'') <> '' ORDER BY semana ASC, id ASC`);
+    const n = await etiquetarDesdePlanificacion(r.rows, 'planificación');
+    await setConfigApp('etiquetas_desde_plan_v1', new Date().toISOString());
+    console.log('✓ Etiquetas desde planificación: ' + n);
+  } catch(e) { console.error('etiquetasDesdePlanificacionInicial:', e.message); }
 }
 
 const MIME = { '.html':'text/html','.js':'application/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.ico':'image/x-icon' };
@@ -6167,6 +6213,9 @@ const server = http.createServer(async (req, res) => {
           [asesora,semana,fila.dia||'',fila.sector||'',fila.cliente||'',fila.coordinado||false,fila.visitado_at||null,fila.primera_compra_at||null,fila.recompra_at||null,fila.observaciones||'',fila.ciudad||null]);
       }
       await cli.query('COMMIT');
+      // La ciudad y el sector que la asesora puso en la fila quedan como etiqueta de la
+      // clienta en la Base de Datos (no bloquea el guardado si falla)
+      etiquetarDesdePlanificacion(limpias, asesora).catch(e => console.log('Etiquetas desde planificación:', e.message));
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:true,filas:limpias.length,duplicados_quitados:quitadas}));
     } catch(e) {
       try { await cli.query('ROLLBACK'); } catch(e2) {}
