@@ -9512,6 +9512,21 @@ async function renderPlanificacion(){
     if(mv) metaVisitas = parseInt(mv.meta)||30;
   } catch(e){}
 
+  // Clientas asignadas a esta asesora (Contifico por categoría + Mercately por agente):
+  // en "Nombre del cliente" solo se puede escoger de esta lista.
+  window._planClientes = [];
+  try {
+    const rc = await fetch('/api/planificacion/clientes?asesora=' + encodeURIComponent(asesoraConsulta), { cache:'no-store' });
+    const dc = await rc.json();
+    if(dc && dc.ok) window._planClientes = dc.clientes || [];
+  } catch(e){}
+  window._planClientesSet = new Set(window._planClientes.map(c => c.nombre.toUpperCase()));
+  const escPl = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const datalistCli = `<datalist id="plan-cli-dl">${window._planClientes.map(c=>`<option value="${escPl(c.nombre)}">${c.ciudad?escPl(c.ciudad):''}</option>`).join('')}</datalist>`;
+  const avisoCli = window._planClientes.length
+    ? `<div style="font-size:11px;color:var(--muted);padding:0 2px 8px"><i class="ti ti-users" style="margin-right:4px"></i>En <b>Nombre del cliente</b> escribe y escoge de las <b>${window._planClientes.length.toLocaleString('en-US')}</b> clientas asignadas a ${escPl(asesoraConsulta.split(' ')[0])}.</div>`
+    : `<div style="font-size:11px;color:#b45309;padding:0 2px 8px"><i class="ti ti-alert-triangle" style="margin-right:4px"></i>No se encontraron clientas asignadas a ${escPl(asesoraConsulta.split(' ')[0])} (revisa que Contifico y Mercately estén sincronizados). Mientras tanto se puede escribir el nombre libre.</div>`;
+
   // Calcular semana del año
   const hoyPlan = new Date();
   const inicioAnio = new Date(hoyPlan.getFullYear(), 0, 1);
@@ -9567,6 +9582,7 @@ async function renderPlanificacion(){
         </div>
       </div>
       <div id="plan-debug-info" style="font-size:10px;color:#b8b0a4;padding:0 14px 4px"></div>
+      ${avisoCli}${datalistCli}
       <div style="overflow-x:auto">
         <table style="width:100%;border-collapse:collapse;font-size:12px" id="plan-table">
           <thead>
@@ -9685,7 +9701,7 @@ function renderPlanRow(row, i, weekDayNames){
         style="width:100%;padding:5px 8px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none"/>
     </td>
     <td style="padding:5px 8px">
-      <input type="text" value="${row.cliente||''}" oninput="planRows[${i}].cliente=this.value" placeholder="Nombre del cliente"
+      <input type="text" list="plan-cli-dl" autocomplete="off" value="${String(row.cliente||'').replace(/"/g,'&quot;')}" onchange="planElegirCliente(${i},this)" placeholder="Escoge una clienta…"
         style="width:100%;padding:5px 8px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none"/>
     </td>
     <td style="padding:5px 8px">
@@ -9715,6 +9731,24 @@ function renderPlanRow(row, i, weekDayNames){
   </tr>`;
 }
 
+
+// Solo se acepta una clienta de la lista asignada (si la lista vino vacía, texto libre).
+function planElegirCliente(i, el){
+  const lista = window._planClientes || [];
+  const v = String(el.value||'').replace(/\s+/g,' ').trim();
+  if(!v || !lista.length){ planRows[i].cliente = v; actualizarKpisPlan(); return; }
+  const c = lista.find(x => x.nombre.toUpperCase() === v.toUpperCase());
+  if(!c){
+    el.style.borderColor = '#dc2626';
+    alert('"' + v + '" no está entre las clientas asignadas a esta asesora.\n\nEscribe parte del nombre y escoge una de la lista.');
+    el.value = planRows[i].cliente || '';
+    el.style.borderColor = 'var(--border)';
+    return;
+  }
+  el.value = c.nombre; el.style.borderColor = 'var(--border)';
+  planRows[i].cliente = c.nombre;
+  actualizarKpisPlan();
+}
 
 async function editarMetaVisitas(asesora, metaActual){
   const nueva = prompt(`Meta de visitas para ${asesora.split(' ')[0]}:`, metaActual);

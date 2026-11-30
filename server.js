@@ -2647,14 +2647,20 @@ async function sincronizarPersonasContifico(){
   finally { CTF_PERS_SYNC.enCurso = false; CTF_PERS_SYNC.fin = new Date().toISOString(); }
 }
 
-// Una vez al día, 07:00 Ecuador: primero Contifico (asignación buena), luego Mercately
-let MCY_ULTIMO_DIA = null;
+// Dos veces al día, 08:00 y 13:00 Ecuador: primero Contifico (asignación buena), luego
+// Mercately. Se revisa cada 5 minutos; cada horario corre una sola vez por día.
+const CLIENTES_SYNC_HORAS = [8, 13];
+const CLIENTES_SYNC_HECHO = {};   // "fecha|hora" ya ejecutado
 setInterval(() => {
-  const n = nowEC(); const dia = n.toDateString();
-  if (MCY_ULTIMO_DIA !== dia && n.getHours() === 7 && process.env.MERCATELY_API_KEY) {
-    MCY_ULTIMO_DIA = dia;
-    sincronizarPersonasContifico().catch(e => console.error(e)).then(() => sincronizarMercately()).catch(e => console.error(e));
-  }
+  const n = nowEC(); const dia = n.toDateString(); const h = n.getHours();
+  if (!CLIENTES_SYNC_HORAS.includes(h)) return;
+  const clave = dia + '|' + h;
+  if (CLIENTES_SYNC_HECHO[clave]) return;
+  CLIENTES_SYNC_HECHO[clave] = true;
+  Object.keys(CLIENTES_SYNC_HECHO).forEach(k => { if (!k.startsWith(dia + '|')) delete CLIENTES_SYNC_HECHO[k]; });
+  console.log(`⏰ Clientes: sincronización automática de las ${h}:00 (Contifico → Mercately)`);
+  sincronizarPersonasContifico().catch(e => console.error(e))
+    .then(() => process.env.MERCATELY_API_KEY ? sincronizarMercately() : null).catch(e => console.error(e));
 }, 5 * 60 * 1000);
 
 // ─── METAS DE INGRESO DE CLIENTES A MERCATELY (KPI manual, por asesora) ────
@@ -11554,6 +11560,41 @@ function metricasImportacion(r){
   }
 
   // Lista de clientas con filtros, de 100 en 100
+  // Clientas asignadas a una asesora, para escoger en Planificación de visitas:
+  //   · las fichas de Contifico cuya categoría es de ella (asignación actualizada)
+  //   · las de Mercately que son de ella por agente y no tienen categoría en Contifico
+  // Una asesora solo puede pedir las suyas; admin/jefa/permiso "ver todas", cualquiera.
+  if (urlPath === '/api/planificacion/clientes' && req.method === 'GET') {
+    try {
+      const alc = await mcyAlcance(req);
+      const asesora = alc.todo ? (urlObj.searchParams.get('asesora') || '') : alc.nombre;
+      if (!asesora) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asesora, clientes:[] })); return; }
+      const mapaCat = await mapaCategorias();
+      const b = await mcyBaseSQL();
+      const par = b.params.concat([asesora]); const k = par.length;
+      const r = await pool.query(`${b.sql}
+        SELECT nombre, ciudad, telefono, 'mercately' AS fuente FROM base
+         WHERE fuente_asesora = 'mercately' AND UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($${k}))
+        UNION ALL
+        SELECT p.nombre,
+          (SELECT mc.ciudad FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
+            WHERE t.persona_id = p.id AND COALESCE(mc.ciudad,'') <> '' LIMIT 1) AS ciudad,
+          p.telefonos AS telefono, 'contifico' AS fuente FROM contifico_personas p
+         WHERE UPPER(unaccent_simple($1::jsonb ->> UPPER(TRIM(p.categoria)))) = UPPER(unaccent_simple($${k}))`, par);
+      // Sin repetir nombres (la misma clienta puede venir de los dos lados)
+      const vistos = new Map();
+      r.rows.forEach(x => {
+        const nom = String(x.nombre || '').replace(/\s+/g,' ').trim(); if (!nom || nom === '—') return;
+        const clave = nom.toUpperCase();
+        if (!vistos.has(clave)) vistos.set(clave, { nombre: nom, ciudad: x.ciudad || '', fuente: x.fuente });
+      });
+      const clientes = [...vistos.values()].sort((a,b2) => a.nombre.localeCompare(b2.nombre, 'es'));
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, asesora, clientes, hay_categorias: Object.keys(mapaCat).length > 0 }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   if (urlPath === '/api/mercately/clientes' && req.method === 'GET') {
     try {
       const alc = await mcyAlcance(req);
