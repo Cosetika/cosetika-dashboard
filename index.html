@@ -1643,8 +1643,21 @@ async function renderViaticosTarifas(){
   if(!cont) return;
   cont.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i></div>';
   let filas = [];
-  try{ const r = await fetch('/api/viaticos-tarifas'); filas = await r.json(); if(!Array.isArray(filas)) filas = []; }catch(e){}
+  let cli = { porProvincia:{}, provincias:[] };
+  const [rT, rC] = await Promise.all([fetch('/api/viaticos-tarifas').catch(()=>null), fetch('/api/contifico/clientes-por-provincia').catch(()=>null), mcyCargarGeo()]);
+  try{ filas = await rT.json(); if(!Array.isArray(filas)) filas = []; }catch(e){}
+  try{ const d = await rC.json(); if(d && d.ok) cli = d; }catch(e){}
   window._viaticosFilas = filas;
+  // Clientas de Contifico por provincia + todas las provincias (las que no tienen
+  // destino salen vacías para ir llenando su presupuesto)
+  const nzV = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim();
+  const provOf = txt => (cli.provincias||[]).find(p => nzV(p) === nzV(txt)) || nzV(txt);
+  const nCli = txt => cli.porProvincia[provOf(txt)] || 0;
+  const conDestino = new Set(filas.map(f => provOf(f.provincia)));
+  const titulo = p => String(p).toLowerCase().replace(/(^|\s)(\S)/g, (m,a,l) => a + l.toUpperCase());
+  const vacias = (cli.provincias||[]).filter(p => !conDestino.has(p)).map(p => ({ _vacia:true, provincia: titulo(p), _prov: p }));
+  const todas = filas.concat(vacias).sort((a,b) => nzV(a.provincia).localeCompare(nzV(b.provincia)) || (a._vacia?1:0) - (b._vacia?1:0));
+  const vistasProv = new Set();
   const esAdmin = (window.usuarioActual||{}).rol === 'admin';
   const esc = v => String(v||'').replace(/</g,'&lt;');
   const editId = window._viaEditId || null;
@@ -1667,7 +1680,7 @@ async function renderViaticosTarifas(){
         <div style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:1.5px"><i class="ti ti-cash" style="margin-right:6px"></i>Planificación y presupuesto de viáticos</div>
         ${esAdmin?`<button onclick="toggleFormViatico()" style="padding:7px 14px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:12px;cursor:pointer;font-weight:500"><i class="ti ti-plus" style="margin-right:4px"></i>Agregar destino</button>`:''}
       </div>
-      ${filas.length===0?`
+      ${todas.length===0?`
       <div style="text-align:center;padding:40px 20px;color:var(--muted)">
         <i class="ti ti-cash-off" style="font-size:36px;opacity:0.35"></i>
         <p style="margin-top:10px;font-size:14px">No hay tarifas registradas</p>
@@ -1680,6 +1693,7 @@ async function renderViaticosTarifas(){
               <th style="text-align:left;padding:10px 14px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px">Provincia</th>
               <th style="text-align:left;padding:10px 14px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px">Cantón o ciudad</th>
               <th style="text-align:center;padding:10px 8px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px">GoogleMaps</th>
+              <th style="text-align:center;padding:10px 8px;font-size:11px;color:#15803d;text-transform:uppercase;letter-spacing:0.5px" title="Clientas de Contifico (ya compraron al menos una vez) en la provincia">Clientes<br>Contifico</th>
               <th style="text-align:center;padding:10px 8px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px">Días<br>autorizados</th>
               ${VIATICOS_CAMPOS.map(([k,lbl])=>{
                 const DOS_LINEAS = {hotel:'Hotel x<br>noche', transporte:'Transporte<br>ida y vuelta', taxi:'Taxi<br>x día'};
@@ -1689,13 +1703,29 @@ async function renderViaticosTarifas(){
             </tr>
           </thead>
           <tbody>
-            ${filas.map((f,fi)=>{
+            ${todas.map((f,fi)=>{
+              const pk = provOf(f.provincia);
+              const primera = !vistasProv.has(pk); vistasProv.add(pk);
+              const celdaCli = `<td style="padding:9px 8px;text-align:center;font-weight:700;color:#15803d">${primera ? (nCli(f.provincia) ? nCli(f.provincia).toLocaleString('en-US') : '<span style="color:#d6d0c8;font-weight:400">0</span>') : '<span style="color:#d6d0c8;font-weight:400" title="Misma provincia">″</span>'}</td>`;
+              if(f._vacia){
+                const cap = ((window._geo||{}).ciudades||{})[f._prov]?.[0] || '';
+                return `
+            <tr style="border-bottom:0.5px solid var(--border);background:#fcfbf9">
+              <td style="padding:9px 14px;font-weight:600;color:var(--muted)">${esc(f.provincia)}</td>
+              <td style="padding:9px 14px;color:#b8b0a4;font-style:italic">sin presupuesto</td>
+              <td style="padding:9px 8px;text-align:center;color:#d6d0c8">—</td>
+              ${celdaCli}
+              <td colspan="${1 + VIATICOS_CAMPOS.length}" style="padding:9px 8px;text-align:center">${esAdmin?`<button onclick="llenarViaticoProvincia('${esc(f.provincia).replace(/'/g,'')}','${esc(cap).replace(/'/g,'')}')" style="padding:5px 12px;border:1px dashed var(--brown);background:white;color:var(--brown);border-radius:7px;font-size:11px;cursor:pointer"><i class="ti ti-plus" style="margin-right:3px"></i>Llenar presupuesto</button>`:'<span style="color:#d6d0c8">—</span>'}</td>
+              ${esAdmin?'<td></td>':''}
+            </tr>`;
+              }
               const enEdicion = esAdmin && editId === f.id;
               return `
             <tr style="border-bottom:0.5px solid var(--border);background:${enEdicion?'#f7f0ea':(fi%2?'#f6f3ef':'white')}">
               <td style="padding:9px 14px;font-weight:600">${enEdicion?`<input type="text" value="${esc(f.provincia)}" onchange="guardarCampoViatico(${f.id},'provincia',this.value)" style="width:110px;padding:5px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;outline:none">`:esc(f.provincia)}</td>
               <td style="padding:9px 14px">${enEdicion?`<input type="text" value="${esc(f.ciudad)}" onchange="guardarCampoViatico(${f.id},'ciudad',this.value)" style="width:100%;min-width:150px;padding:5px 8px;font-size:12px;border:1px solid var(--border);border-radius:6px;outline:none;box-sizing:border-box">`:esc(f.ciudad)}</td>
               <td style="padding:9px 8px;text-align:center">${enEdicion?`<input type="number" min="0" step="0.1" value="${parseFloat(f.googlemaps)||0}" onchange="guardarCampoViatico(${f.id},'googlemaps',this.value)" style="width:70px;padding:5px 6px;font-size:12px;border:1px solid var(--border);border-radius:6px;outline:none;text-align:center">`:`<span onclick="abrirHistorialGmaps(${f.id})" title="Ver historial" style="cursor:pointer;color:#2563eb;font-weight:600;border-bottom:1px dotted #93c5fd;padding-bottom:1px">${parseFloat(f.googlemaps)||0}</span>`}</td>
+              ${celdaCli}
               <td style="padding:9px 8px;text-align:center;font-weight:600">${enEdicion?`<input type="number" min="0" step="0.5" value="${parseFloat(f.dias)||0}" onchange="guardarCampoViatico(${f.id},'dias',this.value)" style="width:64px;padding:5px 6px;font-size:12px;border:1px solid var(--border);border-radius:6px;outline:none;text-align:center">`:(parseFloat(f.dias)||0)}</td>
               ${VIATICOS_CAMPOS.map(([k])=>`<td style="padding:9px 8px;text-align:center">${enEdicion?`<input type="number" min="0" step="0.5" value="${parseFloat(f[k])||0}" onchange="guardarCampoViatico(${f.id},'${k}',this.value)" style="width:64px;padding:5px 6px;font-size:12px;border:1px solid var(--border);border-radius:6px;outline:none;text-align:center">`:'$'+(parseFloat(f[k])||0)}</td>`).join('')}
               ${esAdmin?`<td style="padding:9px 6px;text-align:center;white-space:nowrap">
@@ -1708,6 +1738,18 @@ async function renderViaticosTarifas(){
       </div>
       ${esAdmin?'<div style="font-size:11px;color:var(--muted);padding:8px 16px 12px">Pulsa el lápiz para editar una fila — los cambios se guardan automáticamente; el check verde termina la edición</div>':''}`}
     </div>`;
+}
+
+// Crea el destino de una provincia que aún no tiene presupuesto y lo abre para editar
+async function llenarViaticoProvincia(provincia, capital){
+  const ciudad = (prompt('Cantón o ciudad de ' + provincia + ':', capital || '') || '').trim();
+  if(!ciudad) return;
+  try{
+    const r = await fetch('/api/viaticos-tarifas', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ provincia, ciudad }) });
+    const j = await r.json(); if(!j.ok) throw new Error(j.error||'error');
+    window._viaEditId = j.id;
+    renderViaticosTarifas();
+  }catch(e){ alert('Error: ' + e.message); }
 }
 
 function toggleEditarViatico(id){

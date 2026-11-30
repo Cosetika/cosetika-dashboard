@@ -8863,6 +8863,23 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ─── VIÁTICOS: tarifario por provincia/ciudad (solo admin edita) ────────────
+  // Clientas de Contifico (ya compraron) por provincia, para el panel de Viáticos.
+  // Provincia: Excel de provincias (RUC) > dirección de la ficha > su ficha de Mercately.
+  if (urlPath === '/api/contifico/clientes-por-provincia' && req.method === 'GET') {
+    try {
+      const rc = await pool.query(`SELECT p.id, p.ident, p.direccion,
+          (SELECT COALESCE(et.provincia, mc.provincia) FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
+             LEFT JOIN mcy_etiquetas et ON et.cliente_id = mc.id
+            WHERE t.persona_id = p.id AND COALESCE(et.provincia, mc.provincia) IS NOT NULL LIMIT 1) AS prov_mcy
+        FROM contifico_personas p`);
+      const out = {};
+      rc.rows.forEach(x => { const pv = resolverProvinciaCliente(x.ident, x.id, x.direccion) || x.prov_mcy || 'SIN PROVINCIA'; out[pv] = (out[pv] || 0) + 1; });
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, porProvincia: out, provincias: PROVINCIAS_NOMBRE, total: rc.rows.length }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   if (urlPath === '/api/viaticos-tarifas' && req.method === 'GET') {
     try {
       const r = await pool.query('SELECT id, provincia, ciudad, googlemaps, dias, desayuno, almuerzo, cena, hotel, transporte, taxi FROM viaticos_tarifas ORDER BY provincia, ciudad');
