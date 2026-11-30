@@ -2515,6 +2515,15 @@ async function mcyPedir(ruta){
   }
   throw new Error('Mercately no respondió' + (r ? ' (HTTP ' + r.status + ')' : (err ? ' (' + err.message + ')' : '')));
 }
+// Crear en Mercately (POST). UN solo intento: reintentar podría crear la clienta dos veces.
+async function mcyCrear(ruta, cuerpo){
+  const KEY = String(process.env.MERCATELY_API_KEY || '').trim();
+  if (!KEY) throw new Error('Falta MERCATELY_API_KEY en Railway');
+  const r = await fetch(MCY_BASE + ruta, { method:'POST', headers: { 'api-key': KEY, 'Accept':'application/json', 'Content-Type':'application/json' }, body: JSON.stringify(cuerpo) });
+  let j = null; try { j = await r.json(); } catch(e) {}
+  if (!r.ok) throw new Error('Mercately rechazó la creación (HTTP ' + r.status + ')' + (j ? ': ' + JSON.stringify(j.message || j.error || j.errors || j).substring(0, 200) : ''));
+  return j || {};
+}
 // Teléfono a una sola forma: los 9 dígitos del celular. Mercately los guarda como
 // "+5930999824375" (con un 0 de más tras el 593) y Contifico como "0999824375".
 function telNorm(t){
@@ -4194,6 +4203,11 @@ async function initDB() {
         actualizado_por VARCHAR(120), actualizado_at TIMESTAMP DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_mcyet_ciudad ON mcy_etiquetas(ciudad);
+      -- Clientas creadas en Mercately desde la app (registro de quién y cuándo)
+      CREATE TABLE IF NOT EXISTS mercately_creados (
+        id SERIAL PRIMARY KEY, cliente_id VARCHAR(40), nombre VARCHAR(300), telefono VARCHAR(40),
+        asesora VARCHAR(255), agent_id VARCHAR(20), creado_por VARCHAR(255), creado_at TIMESTAMP DEFAULT NOW()
+      );
       -- Ciudades y sectores que atiende cada asesora (sector '' = la ciudad entera, gira)
       CREATE TABLE IF NOT EXISTS asesor_lugares (
         id SERIAL PRIMARY KEY, asesora VARCHAR(255) NOT NULL, provincia VARCHAR(60) NOT NULL,
@@ -11993,6 +12007,56 @@ function metricasImportacion(r){
         VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3, sector=$4, actualizado_por=$5, actualizado_at=NOW()`,
         [id, provincia, c.ciudad, sec, quien]);
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, provincia, ciudad: c.ciudad, sector: sec }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Crear una clienta nueva en Mercately desde Planificación: nombre, apellido y celular,
+  // con la asesora como agente. Antes se revisa que el teléfono no exista ya.
+  if (urlPath === '/api/mercately/crear-cliente' && req.method === 'POST') {
+    try {
+      const b = await bodyJSON(req);
+      const alc = await mcyAlcance(req, { plan:true });
+      const asesora = alc.todo ? String(b.asesora || '').trim() : alc.nombre;
+      const nombre = String(b.nombre || '').replace(/\s+/g,' ').trim().substring(0, 120);
+      const apellido = String(b.apellido || '').replace(/\s+/g,' ').trim().substring(0, 120);
+      if (!asesora) throw new Error('Falta la asesora');
+      if (!nombre || !apellido) throw new Error('Escribe nombre y apellido');
+      // Celular de Ecuador: 09XXXXXXXX → +5939XXXXXXXX
+      let d = String(b.telefono || '').replace(/\D/g,'');
+      if (d.startsWith('593')) d = d.substring(3);
+      d = d.replace(/^0+/, '');
+      if (!/^9\d{8}$/.test(d)) throw new Error('El celular debe tener 10 dígitos y empezar con 09 (ej. 0991234567)');
+      const telefono = '+593' + d, tn = telNorm(telefono);
+      // ¿Ya existe?
+      const base = await mcyBaseSQL();
+      const ya = await pool.query(`${base.sql} SELECT nombre, asesora FROM base WHERE tel_norm = $3 LIMIT 1`, base.params.concat([tn]));
+      if (ya.rows.length) {
+        res.writeHead(409,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({ ok:false, existe:true, nombre: ya.rows[0].nombre, asesora: ya.rows[0].asesora,
+          error: 'Ese celular ya está en Mercately: ' + ya.rows[0].nombre + ' (' + ya.rows[0].asesora + ')' })); return;
+      }
+      // Agente de Mercately de la asesora
+      const mapaAg = await mcyMapaAgentes();
+      const nzA = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim();
+      const agentId = Object.keys(mapaAg).find(id => nzA(mapaAg[id]) === nzA(asesora));
+      if (!agentId) throw new Error(asesora + ' no tiene un agente de Mercately enlazado (Clientes → Mercately → Agentes)');
+      const j = await mcyCrear('/customers', { customer: { first_name: nombre, last_name: apellido, phone: telefono }, agent_id: parseInt(agentId) || agentId });
+      const c = j.customer || {};
+      const id = String(c.id || c.web_id || '').substring(0, 40);
+      const quien = (req.sesion && req.sesion.nombre) || '';
+      if (id) {
+        await pool.query(`INSERT INTO mercately_clientes (id, nombre, telefono, tel_norm, agent_id, creado_mcy, sincronizado_at)
+          VALUES ($1,$2,$3,$4,$5,NOW(),NOW()) ON CONFLICT (id) DO NOTHING`, [id, (nombre + ' ' + apellido).substring(0,300), telefono, tn, String(agentId)]);
+        // Si en la fila ya había ciudad/sector, quedan como etiqueta de la clienta
+        const prov = geoProv(b.provincia), ciu = geoLimpio(b.ciudad);
+        if (prov && ciu) await pool.query(`INSERT INTO mcy_etiquetas (cliente_id, provincia, ciudad, sector, actualizado_por) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (cliente_id) DO NOTHING`,
+          [id, prov, ciu, geoLimpio(b.sector) || null, quien]);
+      }
+      await pool.query(`INSERT INTO mercately_creados (cliente_id, nombre, telefono, asesora, agent_id, creado_por) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [id || null, nombre + ' ' + apellido, telefono, asesora, String(agentId), quien]);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, id, nombre: nombre + ' ' + apellido, telefono, asesora }));
     } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }

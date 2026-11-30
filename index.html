@@ -9818,8 +9818,12 @@ function renderPlanRow(row, i, weekDayNames){
     <td style="padding:5px 8px" class="plan-td-ciudad">${planCeldaCiudad(row, i)}</td>
     <td style="padding:5px 8px" class="plan-td-sector">${planCeldaSector(row, i)}</td>
     <td style="padding:5px 8px">
+      <div style="display:flex;gap:4px;align-items:center">
       <input type="text" class="plan-cliente" list="plan-cli-dl" autocomplete="off" value="${String(row.cliente||'').replace(/"/g,'&quot;')}" onchange="planElegirCliente(${i},this)" placeholder="Escoge una clienta…"
-        style="width:100%;padding:5px 8px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none"/>
+        style="flex:1;min-width:140px;padding:5px 8px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none"/>
+      <button type="button" title="Clienta nueva: crearla en Mercately" onclick="planNuevaClienta(${i})"
+        style="flex-shrink:0;width:28px;height:28px;border-radius:6px;border:1px solid #b7dfc4;background:#f0fdf4;color:#15803d;cursor:pointer;display:flex;align-items:center;justify-content:center"><i class="ti ti-user-plus" style="font-size:14px"></i></button>
+      </div>
     </td>
     <td style="padding:5px 8px">
       <input type="text" class="plan-obs" value="${(row.observaciones||'').replace(/"/g,'&quot;')}" oninput="planRows[${i}].observaciones=this.value" onchange="autoGuardarPlanificacion()" placeholder="Observaciones"
@@ -9871,6 +9875,72 @@ function planElegirCliente(i, el){
     planRepintarLugar(i);
   }
   actualizarKpisPlan();
+}
+
+// ── Clienta nueva desde la planificación: se crea en Mercately con la asesora como agente ──
+function planNuevaClienta(i){
+  const ase = window._planAsesoraActual || '';
+  document.getElementById('plan-nueva-modal')?.remove();
+  const m = document.createElement('div');
+  m.id = 'plan-nueva-modal';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.4);z-index:200;display:flex;align-items:center;justify-content:center;padding:20px';
+  const inp = 'width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px;outline:none;margin-top:4px';
+  m.innerHTML = `<div style="background:white;border-radius:12px;width:100%;max-width:380px">
+    <div style="padding:14px 16px;border-bottom:0.5px solid var(--border);display:flex;align-items:center;justify-content:space-between">
+      <div style="font-size:14px;font-weight:600"><i class="ti ti-user-plus" style="color:#15803d;margin-right:6px"></i>Clienta nueva</div>
+      <button onclick="document.getElementById('plan-nueva-modal').remove()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--muted)"><i class="ti ti-x"></i></button>
+    </div>
+    <div style="padding:16px">
+      <label style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Nombre</label>
+      <input id="pn-nombre" style="${inp}" placeholder="Ej. María">
+      <label style="display:block;margin-top:10px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Apellido</label>
+      <input id="pn-apellido" style="${inp}" placeholder="Ej. Pérez">
+      <label style="display:block;margin-top:10px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Celular</label>
+      <input id="pn-tel" style="${inp}" placeholder="0991234567" inputmode="tel">
+      <div style="font-size:11px;color:var(--muted);margin-top:10px;line-height:1.5">Se crea en <b>Mercately</b> con <b>${String(ase).split(' ')[0]}</b> como agente y queda en su lista de clientas.</div>
+      <div id="pn-error" style="font-size:12px;color:#dc2626;margin-top:8px"></div>
+      <button id="pn-btn" onclick="planCrearClienta(${i})" style="width:100%;margin-top:12px;padding:10px;border:none;border-radius:8px;background:#15803d;color:white;font-size:13px;cursor:pointer;font-weight:600">Crear clienta</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if(e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  setTimeout(()=>document.getElementById('pn-nombre')?.focus(), 50);
+}
+async function planCrearClienta(i){
+  const v = id => (document.getElementById(id)?.value || '').trim();
+  const err = document.getElementById('pn-error'), btn = document.getElementById('pn-btn');
+  const nombre = v('pn-nombre'), apellido = v('pn-apellido'), telefono = v('pn-tel');
+  err.textContent = '';
+  if(!nombre || !apellido){ err.textContent = 'Escribe nombre y apellido.'; return; }
+  const d = telefono.replace(/\D/g,'').replace(/^593/,'').replace(/^0+/,'');
+  if(!/^9\d{8}$/.test(d)){ err.textContent = 'El celular debe tener 10 dígitos y empezar con 09.'; return; }
+  btn.disabled = true; btn.textContent = 'Creando en Mercately…'; btn.style.opacity = '0.6';
+  const row = planRows[i] || {};
+  try{
+    const r = await fetch('/api/mercately/crear-cliente', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ asesora: window._planAsesoraActual, nombre, apellido, telefono,
+        provincia: row._prov || (row.ciudad ? _planProvDeCiudad(row.ciudad) : ''), ciudad: row.ciudad || '', sector: row.sector || '' }) });
+    const dd = await r.json();
+    if(!dd.ok){
+      err.textContent = dd.error || 'No se pudo crear';
+      btn.disabled = false; btn.textContent = 'Crear clienta'; btn.style.opacity = '1';
+      return;
+    }
+    // Queda en la lista de la asesora y en esta fila
+    const nueva = { nombre: dd.nombre, ciudad: row.ciudad || '', fuente: 'mercately', provincia_tag:'', ciudad_tag:'', sector_tag:'' };
+    (window._planClientes = window._planClientes || []).push(nueva);
+    window._planClientes.sort((a,b)=>a.nombre.localeCompare(b.nombre,'es'));
+    (window._planClientesSet = window._planClientesSet || new Set()).add(dd.nombre.toUpperCase());
+    const dl = document.getElementById('plan-cli-dl');
+    if(dl){ const o = document.createElement('option'); o.value = dd.nombre; dl.appendChild(o); }
+    planRows[i].cliente = dd.nombre;
+    const inpC = document.querySelector('#plan-row-'+i+' .plan-cliente'); if(inpC) inpC.value = dd.nombre;
+    document.getElementById('plan-nueva-modal')?.remove();
+    actualizarKpisPlan();
+    autoGuardarPlanificacion();
+  }catch(e){
+    err.textContent = 'Error de conexión: ' + e.message;
+    btn.disabled = false; btn.textContent = 'Crear clienta'; btn.style.opacity = '1';
+  }
 }
 
 // ── Ciudad y sector en la planificación (del catálogo; los de la asesora primero) ──
