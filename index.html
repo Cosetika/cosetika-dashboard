@@ -9684,7 +9684,7 @@ async function renderPlanificacion(){
   const escPl = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
   const datalistCli = `<datalist id="plan-cli-dl">${window._planClientes.map(c=>`<option value="${escPl(c.nombre)}">${c.ciudad?escPl(c.ciudad):''}</option>`).join('')}</datalist>`;
   const avisoCli = window._planClientes.length
-    ? `<div style="font-size:11px;color:var(--muted);padding:0 2px 8px"><i class="ti ti-users" style="margin-right:4px"></i>En <b>Nombre del cliente</b> escribe y escoge de las <b>${window._planClientes.length.toLocaleString('en-US')}</b> clientas asignadas a ${escPl(asesoraConsulta.split(' ')[0])}.</div>`
+    ? `<div style="font-size:11px;color:var(--muted);padding:0 2px 8px"><i class="ti ti-users" style="margin-right:4px"></i>En <b>Nombre del cliente</b> haz clic y escribe parte del nombre para escoger de las <b>${window._planClientes.length.toLocaleString('en-US')}</b> clientas asignadas a ${escPl(asesoraConsulta.split(' ')[0])}.</div>`
     : `<div style="font-size:11px;color:#b45309;padding:0 2px 8px"><i class="ti ti-alert-triangle" style="margin-right:4px"></i>No se encontraron clientas asignadas a ${escPl(asesoraConsulta.split(' ')[0])} (revisa que Contifico y Mercately estén sincronizados). Mientras tanto se puede escribir el nombre libre.</div>`;
 
   // Calcular semana del año
@@ -9861,7 +9861,8 @@ function renderPlanRow(row, i, weekDayNames){
     <td style="padding:5px 8px" class="plan-td-sector">${planCeldaSector(row, i)}</td>
     <td style="padding:5px 8px">
       <div style="display:flex;gap:4px;align-items:center">
-      <input type="text" class="plan-cliente" list="plan-cli-dl" autocomplete="off" value="${String(row.cliente||'').replace(/"/g,'&quot;')}" onchange="planElegirCliente(${i},this)" placeholder="Escoge una clienta…"
+      <input type="text" class="plan-cliente" autocomplete="off" value="${String(row.cliente||'').replace(/"/g,'&quot;')}" onchange="planElegirCliente(${i},this)"
+        onfocus="planBuscarCliente(${i},this)" oninput="planBuscarCliente(${i},this)" onkeydown="planTeclaCliente(event,${i},this)" onblur="setTimeout(planCerrarBusqueda,150)" placeholder="Escoge una clienta…"
         style="flex:1;min-width:140px;padding:5px 8px;border:0.5px solid var(--border);border-radius:5px;font-size:12px;outline:none"/>
       <button type="button" title="Clienta nueva: crearla en Mercately" onclick="planNuevaClienta(${i})"
         style="flex-shrink:0;width:28px;height:28px;border-radius:6px;border:1px solid #b7dfc4;background:#f0fdf4;color:#15803d;cursor:pointer;display:flex;align-items:center;justify-content:center"><i class="ti ti-user-plus" style="font-size:14px"></i></button>
@@ -9917,6 +9918,56 @@ function planElegirCliente(i, el){
     planRepintarLugar(i);
   }
   actualizarKpisPlan();
+}
+
+// ── Buscador de clientas (lista propia: el <datalist> del navegador no se abría) ──
+// Muestra las clientas de la asesora que calzan con lo escrito; primero las de la ciudad
+// y el sector de esa fila. Sin escribir nada, muestra las de esa ciudad/sector.
+const _pcNz = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+function planCerrarBusqueda(){ document.getElementById('plan-busca')?.remove(); window._pcSel = null; }
+window.addEventListener('scroll', () => { if(document.getElementById('plan-busca')) planCerrarBusqueda(); }, true);
+function planBuscarCliente(i, el){
+  const lista = window._planClientes || [];
+  if(!lista.length){ planCerrarBusqueda(); return; }
+  const row = planRows[i] || {};
+  const q = _pcNz(el.value).trim(), toks = q.split(/\s+/).filter(Boolean);
+  const ciu = _pcNz(row.ciudad), sec = _pcNz(row.sector);
+  const puntos = c => (sec && _pcNz(c.sector_tag) === sec ? 2 : 0) + (ciu && (_pcNz(c.ciudad_tag) === ciu || _pcNz(c.ciudad).includes(ciu)) ? 1 : 0);
+  let res = lista.filter(c => { const n = _pcNz(c.nombre); return toks.every(t => n.includes(t)); });
+  if(!toks.length) res = ciu ? res.filter(c => puntos(c) > 0) : res;
+  res = res.map(c => [c, puntos(c)]).sort((a,b) => b[1]-a[1] || a[0].nombre.localeCompare(b[0].nombre,'es')).slice(0, 60).map(x => x[0]);
+  let box = document.getElementById('plan-busca');
+  if(!box){ box = document.createElement('div'); box.id = 'plan-busca'; document.body.appendChild(box); }
+  const r = el.getBoundingClientRect();
+  box.style.cssText = `position:fixed;left:${r.left}px;top:${r.bottom+2}px;width:${Math.max(r.width,300)}px;max-height:300px;overflow-y:auto;background:white;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:300;font-size:12px`;
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  window._pcRes = res; window._pcSel = res.length ? 0 : null; window._pcFila = i; window._pcEl = el;
+  const titulo = !toks.length ? (ciu ? `Clientas en ${e(row.ciudad)}${row.sector?' · '+e(row.sector):''} — escribe para buscar entre todas` : `Escribe para buscar entre las ${lista.length.toLocaleString('en-US')} clientas`) : `${res.length===60?'60+':res.length} resultado${res.length===1?'':'s'}`;
+  box.innerHTML = `<div style="padding:6px 10px;font-size:10px;color:var(--muted);border-bottom:1px solid #f3f0ec;position:sticky;top:0;background:white">${titulo}</div>`
+    + (res.length ? res.map((c,k) => `<div class="pc-op" data-k="${k}" onmousedown="event.preventDefault();planTomarCliente(${k})"
+        style="padding:7px 10px;cursor:pointer;border-bottom:0.5px solid #f6f3ef;background:${k===0?'#fdf6f0':'white'}" onmouseover="planMarcarOp(${k})">
+        <div style="font-weight:500">${e(c.nombre)}</div>
+        ${(c.ciudad_tag||c.ciudad||c.sector_tag)?`<div style="font-size:10px;color:var(--muted)">${e(c.ciudad_tag||c.ciudad)}${c.sector_tag?' · '+e(c.sector_tag):''}</div>`:''}</div>`).join('')
+      : `<div style="padding:10px;color:var(--muted)">${toks.length?'Ninguna clienta con ese nombre. Si es nueva, créala con el botón verde.':'No hay clientas etiquetadas en esta ciudad todavía: escribe parte del nombre.'}</div>`);
+}
+function planMarcarOp(k){
+  window._pcSel = k;
+  document.querySelectorAll('#plan-busca .pc-op').forEach(d => { d.style.background = (+d.dataset.k === k) ? '#fdf6f0' : 'white'; });
+}
+function planTomarCliente(k){
+  const c = (window._pcRes||[])[k], el = window._pcEl, i = window._pcFila;
+  if(!c || !el) return;
+  el.value = c.nombre;
+  planCerrarBusqueda();
+  planElegirCliente(i, el);
+}
+function planTeclaCliente(ev, i, el){
+  const box = document.getElementById('plan-busca'); if(!box) return;
+  const n = (window._pcRes||[]).length; if(!n) return;
+  if(ev.key === 'ArrowDown'){ ev.preventDefault(); planMarcarOp(Math.min(n-1, (window._pcSel??-1)+1)); box.querySelector(`.pc-op[data-k="${window._pcSel}"]`)?.scrollIntoView({block:'nearest'}); }
+  else if(ev.key === 'ArrowUp'){ ev.preventDefault(); planMarcarOp(Math.max(0, (window._pcSel??1)-1)); box.querySelector(`.pc-op[data-k="${window._pcSel}"]`)?.scrollIntoView({block:'nearest'}); }
+  else if(ev.key === 'Enter' && window._pcSel != null){ ev.preventDefault(); planTomarCliente(window._pcSel); }
+  else if(ev.key === 'Escape'){ planCerrarBusqueda(); }
 }
 
 // ── Clienta nueva desde la planificación: se crea en Mercately con la asesora como agente ──
