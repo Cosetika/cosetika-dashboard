@@ -4175,6 +4175,18 @@ async function initDB() {
       CREATE INDEX IF NOT EXISTS idx_ctel ON contifico_tel(tel_norm);
       CREATE OR REPLACE FUNCTION unaccent_simple(t text) RETURNS text AS $f$
         SELECT translate(COALESCE(t,''), 'áéíóúÁÉÍÓÚñÑüÜ', 'aeiouAEIOUnNuU') $f$ LANGUAGE sql IMMUTABLE;
+      -- Catálogo único Provincia → Ciudad → Sector (sector '' = la fila de la ciudad)
+      CREATE TABLE IF NOT EXISTS geo_lugares (
+        id SERIAL PRIMARY KEY, provincia VARCHAR(60) NOT NULL, ciudad VARCHAR(120) NOT NULL,
+        sector VARCHAR(160) NOT NULL DEFAULT '', creado_por VARCHAR(120), creado_at TIMESTAMP DEFAULT NOW(),
+        UNIQUE (provincia, ciudad, sector)
+      );
+      -- Ciudad y sector de cada clienta de Mercately (solo en la app, no se manda a Mercately)
+      CREATE TABLE IF NOT EXISTS mcy_etiquetas (
+        cliente_id VARCHAR(40) PRIMARY KEY, provincia VARCHAR(60), ciudad VARCHAR(120), sector VARCHAR(160),
+        actualizado_por VARCHAR(120), actualizado_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcyet_ciudad ON mcy_etiquetas(ciudad);
     `);
     const usuarios = [
       { nombre: 'Fernando Espíndola', usuario: 'Fernando', password: '1234', rol: 'admin', modulos: 'ventas,visitas,kpis,inventario,config' },
@@ -4194,8 +4206,47 @@ async function initDB() {
     console.log('DB inicializada');
   } catch(e) { console.error('Error DB:', e.message); }
 }
-initDB().then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
+initDB().then(() => sembrarGeo()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
 programarRegeneracionDiaria();
+
+// Primera carga del catálogo de lugares: capitales y ciudades principales de cada
+// provincia + los sectores que ya estaban en Visitas (Quito y Guayaquil). Corre una sola
+// vez; después el catálogo se edita desde la app (lo borrado no vuelve).
+async function sembrarGeo(){
+  try {
+    if (await getConfigApp('geo_semilla_v1', null)) return;
+    const ciudades = {
+      'AZUAY':['Cuenca'], 'BOLÍVAR':['Guaranda'], 'CAÑAR':['Azogues'], 'CARCHI':['Tulcán'],
+      'CHIMBORAZO':['Riobamba'], 'COTOPAXI':['Latacunga'], 'EL ORO':['Machala'], 'ESMERALDAS':['Esmeraldas'],
+      'GALÁPAGOS':['Puerto Ayora','Puerto Baquerizo Moreno'], 'GUAYAS':['Guayaquil','Samborondón','Durán','Milagro'],
+      'IMBABURA':['Ibarra','Otavalo'], 'LOJA':['Loja'], 'LOS RÍOS':['Babahoyo','Quevedo'],
+      'MANABÍ':['Portoviejo','Manta'], 'MORONA SANTIAGO':['Macas'], 'NAPO':['Tena'], 'ORELLANA':['Coca'],
+      'PASTAZA':['Puyo'], 'PICHINCHA':['Quito','Sangolquí'], 'SANTA ELENA':['Santa Elena','Salinas','La Libertad'],
+      'SANTO DOMINGO':['Santo Domingo'], 'SUCUMBÍOS':['Nueva Loja'], 'TUNGURAHUA':['Ambato'], 'ZAMORA CHINCHIPE':['Zamora'],
+    };
+    const sectores = {
+      'PICHINCHA|Quito': ['Cotocollao','Carcelen','Ponceano','Comité del Pueblo','El Inca','Jipijapa','Concepción','Iñaquito','La Carolina','El Bosque','Puembo','Tumbaco','La Pradera','Zámbiza','Nayón','Cumbayá','Valle de los Chillos',
+        'San Roque','La Mena Baja','Arrayanes','Inchalillo','Santa Anita','La Magdalena Alta','Lloa','Amaguaña','Conocoto','Alangasí','Pintag','El Quinche','Checa',
+        'Guamaní','La Ecuatoriana','La Ferroviaria','Santa Bárbara','La Libertad','Quitumbe','Chimbacalle','La Magdalena','San Bartolo','Solanda','La Argelia','La Mena','Turubamba','Chillogallo',
+        'Mariscal Sucre','La Floresta','La Gasca','San Juan','Belisario Quevedo','Itchimbía','Centro Histórico','San Marcos'],
+      'GUAYAS|Guayaquil': ['Urdesa Central','Floresta','Mucho Lote 1','Centenario','Kennedy Nueva','La Saiba','Los Ceibos','Guasmo Norte','La Garzota 1 y 2','Urdenor 2','Samanes Impares','Los Vergeles','La Pradera Impares','Martha de Roldós','Los Tulipanes','Ciudad Celeste','Vía a Daule','Juan Montalvo','Petrillo','Bellavista','Malecón 2000','Sauces 1,3,5,7,9','Mapasingue Este'],
+    };
+    // Sectores que se agregaron a mano en Visitas
+    try {
+      const z = await pool.query('SELECT zona, sector FROM asesor_zonas');
+      z.rows.forEach(r => {
+        const zn = String(r.zona||'').toUpperCase();
+        const k = /GUAYAQUIL/.test(zn) ? 'GUAYAS|Guayaquil' : (/QUITO|^ZONA\b/.test(zn) ? 'PICHINCHA|Quito' : null);
+        if (k && r.sector) sectores[k].push(String(r.sector).trim());
+      });
+    } catch(e) {}
+    const ins = (p, c, sct) => pool.query('INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [p, c, sct, 'inicial']);
+    for (const [p, l] of Object.entries(ciudades)) for (const c of l) await ins(p, c, '');
+    for (const [k, l] of Object.entries(sectores)) { const [p, c] = k.split('|'); for (const sc of l) if (sc) await ins(p, c, sc); }
+    await setConfigApp('geo_semilla_v1', new Date().toISOString());
+    console.log('✓ Catálogo de lugares sembrado');
+  } catch(e) { console.error('sembrarGeo:', e.message); }
+}
 
 const MIME = { '.html':'text/html','.js':'application/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.ico':'image/x-icon' };
 
@@ -11443,10 +11494,14 @@ function metricasImportacion(r){
   }
   // Quién ve todo (admin, jefa, administrativo o permiso "ver todas las clientes") y,
   // si no, cuál es su nombre para filtrar solo sus clientas.
-  async function mcyAlcance(req){
+  // Mercately: los admin (Fernando, Nelly) y quien tenga el permiso "Mercately: todas"
+  // ven todas las clientas; el resto, solo las suyas.
+  // Planificación (opts.plan): además las jefas, que planifican por sus asesoras.
+  async function mcyAlcance(req, opts){
     const s = req.sesion || {};
     const mods = await modulosDe(s.id);
-    if (['admin','jefa_ventas','administrativo'].includes(s.rol) || mods.includes('ver_clientes_todas')) return { todo:true };
+    if (s.rol === 'admin' || mods.includes('mercately_todas')) return { todo:true };
+    if (opts && opts.plan && (s.rol === 'jefa_ventas' || mods.includes('ver_clientes_todas'))) return { todo:true };
     return { todo:false, nombre: s.nombre || '' };
   }
   // Base de consulta: cada clienta de Mercately con su asesora resuelta.
@@ -11458,12 +11513,18 @@ function metricasImportacion(r){
     const mapaCat = await mapaCategorias();                 // { "ASE. DANIELAV": "Daniela Villegas" }
     const mapaAg  = await mcyMapaAgentes();                 // { "40235": "Daniela Villegas" }
     const sql = `WITH base AS (
-      SELECT mc.*, ct.categoria AS cat_ctf, ct.nombre AS nombre_ctf,
+      SELECT mc.id, mc.nombre, mc.telefono, mc.tel_norm, mc.email, mc.id_number, mc.estado, mc.direccion,
+        mc.etiquetas, mc.agent_id, mc.creado_mcy, mc.ultima_interaccion, mc.sincronizado_at,
+        mc.ciudad AS ciudad_mcy, et.ciudad AS ciudad, et.sector AS sector,
+        COALESCE(et.provincia, mc.provincia) AS provincia,
+        CASE WHEN et.provincia IS NOT NULL THEN 'app' ELSE mc.prov_fuente END AS prov_fuente,
+        ct.categoria AS cat_ctf, ct.nombre AS nombre_ctf,
         COALESCE($1::jsonb ->> UPPER(TRIM(ct.categoria)), $2::jsonb ->> mc.agent_id, 'Sin asesora') AS asesora,
         CASE WHEN $1::jsonb ->> UPPER(TRIM(ct.categoria)) IS NOT NULL THEN 'contifico'
              WHEN $2::jsonb ->> mc.agent_id IS NOT NULL THEN 'mercately' END AS fuente_asesora,
         (ct.id IS NOT NULL) AS en_contifico
       FROM mercately_clientes mc
+      LEFT JOIN mcy_etiquetas et ON et.cliente_id = mc.id
       LEFT JOIN LATERAL (
         SELECT p.id, p.categoria, p.nombre FROM contifico_tel t JOIN contifico_personas p ON p.id = t.persona_id
          WHERE mc.tel_norm <> '' AND t.tel_norm = mc.tel_norm
@@ -11536,12 +11597,15 @@ function metricasImportacion(r){
       const cond = [], par = b.params.slice();
       mcyFiltroAsesora(alc, par, cond);
       const r = await pool.query(`${b.sql}
-        SELECT COALESCE(provincia,'SIN PROVINCIA') AS provincia, asesora, fuente_asesora AS fuente, en_contifico, COUNT(*)::int AS n
-          FROM base ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''} GROUP BY 1,2,3,4`, par);
+        SELECT COALESCE(provincia,'SIN PROVINCIA') AS provincia, asesora, fuente_asesora AS fuente, en_contifico,
+               (ciudad IS NOT NULL) AS con_ciudad, (COALESCE(sector,'') <> '') AS con_sector, COUNT(*)::int AS n
+          FROM base ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''} GROUP BY 1,2,3,4,5,6`, par);
       const SIN = 'Sin asesora';
       const matriz = {}, porAsesora = {}, porProvincia = {}, fuentes = { contifico:0, mercately:0, ninguna:0 };
-      let enContifico = 0;
+      let enContifico = 0, conCiudad = 0, conSector = 0;
       r.rows.forEach(x => {
+        if (x.con_ciudad) conCiudad += x.n;
+        if (x.con_sector) conSector += x.n;
         matriz[x.provincia + '|' + x.asesora] = (matriz[x.provincia + '|' + x.asesora] || 0) + x.n;
         porAsesora[x.asesora] = (porAsesora[x.asesora] || 0) + x.n;
         porProvincia[x.provincia] = (porProvincia[x.provincia] || 0) + x.n;
@@ -11553,6 +11617,7 @@ function metricasImportacion(r){
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, todo: alc.todo, asesoras, provincias, matriz, porAsesora, porProvincia,
         total: Object.values(porAsesora).reduce((a,b)=>a+b,0), fuentes, en_contifico: enContifico,
+        etiquetadas: { ciudad: conCiudad, sector: conSector },
         ultima: await getConfigApp('mercately_ultima_sync', null), sync: MCY_SYNC,
         ctf: { ultima: await getConfigApp('contifico_personas_ultima_sync', null), sync: CTF_PERS_SYNC } }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
@@ -11560,20 +11625,133 @@ function metricasImportacion(r){
   }
 
   // Lista de clientas con filtros, de 100 en 100
+  // ─── CATÁLOGO DE LUGARES (Provincia → Ciudad → Sector) ───────────────────────
+  // Todos lo leen; cualquiera con sesión agrega (las asesoras crean el sector que les
+  // falte al etiquetar); solo admin corrige o borra.
+  const geoLimpio = v => String(v || '').replace(/\s+/g, ' ').trim().substring(0, 160);
+  const geoProv = v => { const nz = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim();
+    return PROVINCIAS_NOMBRE.find(p => nz(p) === nz(v)) || null; };
+  // Si ya existe con otras tildes/mayúsculas, se usa la existente (sin duplicar)
+  async function geoExistente(provincia, ciudad, sector){
+    const r = await pool.query(`SELECT provincia, ciudad, sector FROM geo_lugares
+      WHERE provincia = $1 AND UPPER(unaccent_simple(ciudad)) = UPPER(unaccent_simple($2))
+        AND UPPER(unaccent_simple(sector)) = UPPER(unaccent_simple($3)) LIMIT 1`, [provincia, ciudad, sector]);
+    return r.rows[0] || null;
+  }
+  if (urlPath === '/api/geo' && req.method === 'GET') {
+    try {
+      const r = await pool.query(`SELECT provincia, ciudad, sector FROM geo_lugares ORDER BY provincia, ciudad, sector`);
+      const n = await pool.query(`SELECT provincia, ciudad, COALESCE(sector,'') AS sector, COUNT(*)::int n FROM mcy_etiquetas WHERE ciudad IS NOT NULL GROUP BY 1,2,3`);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, lugares: r.rows, uso: n.rows, provincias: PROVINCIAS_NOMBRE }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/geo' && req.method === 'POST') {
+    try {
+      const b = await bodyJSON(req);
+      const provincia = geoProv(b.provincia), ciudad = geoLimpio(b.ciudad), sector = geoLimpio(b.sector);
+      if (!provincia || !ciudad) throw new Error('Falta la provincia o la ciudad');
+      const quien = (req.sesion && req.sesion.nombre) || '';
+      // La ciudad tiene que existir (si no, se crea) antes que su sector
+      let c = await geoExistente(provincia, ciudad, '');
+      if (!c) { await pool.query(`INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,'',$3) ON CONFLICT DO NOTHING`, [provincia, ciudad, quien]); c = { provincia, ciudad, sector:'' }; }
+      let out = c;
+      if (sector) {
+        out = await geoExistente(provincia, c.ciudad, sector);
+        if (!out) { await pool.query(`INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [provincia, c.ciudad, sector, quien]); out = { provincia, ciudad: c.ciudad, sector }; }
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, lugar: out }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Corregir el nombre (renombra también en las clientas etiquetadas)
+  if (urlPath === '/api/geo' && req.method === 'PUT') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      const provincia = geoProv(b.provincia), ciudad = geoLimpio(b.ciudad), sector = geoLimpio(b.sector), nuevo = geoLimpio(b.nuevo);
+      if (!provincia || !ciudad || !nuevo) throw new Error('Datos incompletos');
+      if (sector) {
+        await pool.query(`UPDATE geo_lugares SET sector=$4 WHERE provincia=$1 AND ciudad=$2 AND sector=$3`, [provincia, ciudad, sector, nuevo]);
+        await pool.query(`UPDATE mcy_etiquetas SET sector=$4 WHERE provincia=$1 AND ciudad=$2 AND sector=$3`, [provincia, ciudad, sector, nuevo]);
+      } else {
+        await pool.query(`UPDATE geo_lugares SET ciudad=$3 WHERE provincia=$1 AND ciudad=$2`, [provincia, ciudad, nuevo]);
+        await pool.query(`UPDATE mcy_etiquetas SET ciudad=$3 WHERE provincia=$1 AND ciudad=$2`, [provincia, ciudad, nuevo]);
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error: /unique|duplic/i.test(e.message) ? 'Ya existe uno con ese nombre' : e.message})); }
+    return;
+  }
+  // Borrar un sector (o una ciudad con todos sus sectores). Las clientas que lo tenían
+  // quedan sin ese dato.
+  if (urlPath === '/api/geo' && req.method === 'DELETE') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      const provincia = geoProv(b.provincia), ciudad = geoLimpio(b.ciudad), sector = geoLimpio(b.sector);
+      if (!provincia || !ciudad) throw new Error('Datos incompletos');
+      let afectadas;
+      if (sector) {
+        await pool.query(`DELETE FROM geo_lugares WHERE provincia=$1 AND ciudad=$2 AND sector=$3`, [provincia, ciudad, sector]);
+        afectadas = await pool.query(`UPDATE mcy_etiquetas SET sector=NULL WHERE provincia=$1 AND ciudad=$2 AND sector=$3`, [provincia, ciudad, sector]);
+      } else {
+        await pool.query(`DELETE FROM geo_lugares WHERE provincia=$1 AND ciudad=$2`, [provincia, ciudad]);
+        afectadas = await pool.query(`DELETE FROM mcy_etiquetas WHERE provincia=$1 AND ciudad=$2`, [provincia, ciudad]);
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientas: afectadas.rowCount || 0 }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Etiquetar ciudad y sector de una clienta (solo en la app). Cada asesora solo las
+  // suyas; admin y "Mercately: todas", cualquiera. ciudad vacía = quitar etiqueta.
+  if (urlPath === '/api/mercately/etiqueta' && req.method === 'POST') {
+    try {
+      const b = await bodyJSON(req);
+      const id = String(b.cliente_id || '').substring(0, 40);
+      if (!id) throw new Error('Falta la clienta');
+      const alc = await mcyAlcance(req);
+      if (!alc.todo) {
+        const base = await mcyBaseSQL();
+        const par = base.params.concat([id, alc.nombre]);
+        const ok = await pool.query(`${base.sql} SELECT 1 FROM base WHERE id = $3 AND UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($4))`, par);
+        if (!ok.rows.length) { res.writeHead(403,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:'Esta clienta no es tuya'})); return; }
+      }
+      const quien = (req.sesion && req.sesion.nombre) || '';
+      const ciudad = geoLimpio(b.ciudad), sector = geoLimpio(b.sector);
+      if (!ciudad) {
+        await pool.query('DELETE FROM mcy_etiquetas WHERE cliente_id=$1', [id]);
+        res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true })); return;
+      }
+      const provincia = geoProv(b.provincia);
+      if (!provincia) throw new Error('Provincia no válida');
+      const c = await geoExistente(provincia, ciudad, '');
+      if (!c) throw new Error('Esa ciudad no está en el catálogo');
+      let sec = null;
+      if (sector) { const x = await geoExistente(provincia, c.ciudad, sector); if (!x) throw new Error('Ese sector no está en el catálogo'); sec = x.sector; }
+      await pool.query(`INSERT INTO mcy_etiquetas (cliente_id, provincia, ciudad, sector, actualizado_por, actualizado_at)
+        VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3, sector=$4, actualizado_por=$5, actualizado_at=NOW()`,
+        [id, provincia, c.ciudad, sec, quien]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, provincia, ciudad: c.ciudad, sector: sec }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   // Clientas asignadas a una asesora, para escoger en Planificación de visitas:
   //   · las fichas de Contifico cuya categoría es de ella (asignación actualizada)
   //   · las de Mercately que son de ella por agente y no tienen categoría en Contifico
   // Una asesora solo puede pedir las suyas; admin/jefa/permiso "ver todas", cualquiera.
   if (urlPath === '/api/planificacion/clientes' && req.method === 'GET') {
     try {
-      const alc = await mcyAlcance(req);
+      const alc = await mcyAlcance(req, { plan:true });
       const asesora = alc.todo ? (urlObj.searchParams.get('asesora') || '') : alc.nombre;
       if (!asesora) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asesora, clientes:[] })); return; }
       const mapaCat = await mapaCategorias();
       const b = await mcyBaseSQL();
       const par = b.params.concat([asesora]); const k = par.length;
       const r = await pool.query(`${b.sql}
-        SELECT nombre, ciudad, telefono, 'mercately' AS fuente FROM base
+        SELECT nombre, COALESCE(ciudad, ciudad_mcy) AS ciudad, telefono, 'mercately' AS fuente FROM base
          WHERE fuente_asesora = 'mercately' AND UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($${k}))
         UNION ALL
         SELECT p.nombre,
@@ -11608,6 +11786,9 @@ function metricasImportacion(r){
         if (q.get('provincia') === 'SIN PROVINCIA') cond.push('provincia IS NULL'); else add('provincia = ?', q.get('provincia'));
       }
       if (q.get('ciudad')) add('UPPER(ciudad) = UPPER(?)', q.get('ciudad'));
+      if (q.get('sector')) add('UPPER(sector) = UPPER(?)', q.get('sector'));
+      if (q.get('sin_etiqueta') === 'ciudad') cond.push('ciudad IS NULL');
+      if (q.get('sin_etiqueta') === 'sector') cond.push("COALESCE(sector,'') = ''");
       if (q.get('q')) {
         par.push('%' + q.get('q').trim() + '%'); const k = par.length;
         const tn = telNorm(q.get('q')).replace(/\D/g,'');
@@ -11616,7 +11797,7 @@ function metricasImportacion(r){
       const where = cond.length ? 'WHERE ' + cond.join(' AND ') : '';
       const pagina = Math.max(1, parseInt(q.get('page')) || 1);
       const total = (await pool.query(`${b.sql} SELECT COUNT(*)::int n FROM base ${where}`, par)).rows[0].n;
-      const r = await pool.query(`${b.sql} SELECT id, nombre, nombre_ctf, telefono, email, ciudad, provincia, prov_fuente,
+      const r = await pool.query(`${b.sql} SELECT id, nombre, nombre_ctf, telefono, email, ciudad, ciudad_mcy, sector, provincia, prov_fuente,
           etiquetas, asesora, fuente_asesora, cat_ctf, ultima_interaccion FROM base ${where}
           ORDER BY provincia NULLS LAST, ciudad NULLS LAST, nombre LIMIT 100 OFFSET ${(pagina - 1) * 100}`, par);
       res.writeHead(200,{'Content-Type':'application/json'});

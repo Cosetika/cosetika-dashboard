@@ -4162,6 +4162,7 @@ async function renderConfig(){
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Puede subir y eliminar PDFs en el panel de Documentos">Subir<br>documentos</th>
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Ve las clientas de TODAS las asesoras en Clientes: Compras, Provincia, Cartera asignada, Seguimiento y CXC.">Ver todas<br>las clientes</th>
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Ve la cartera por cobrar de TODAS las asesoras en el panel CXC. Sin esto, cada quien ve solo la suya.">Toda<br>la CXC</th>
+              <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Ve las clientas de TODAS las asesoras en el panel Mercately. Sin esto, cada asesora ve solo las suyas.">Mercately<br>todas</th>
               <th style="text-align:center;padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap;text-transform:uppercase" title="Entra al panel de Configuración (credenciales, permisos, equipos, respaldos). Solo aplica a los admin.">Configu-<br>ración</th>
             </tr></thead>
             <tbody>
@@ -4187,6 +4188,7 @@ async function renderConfig(){
                   "<td style=\"text-align:center;padding:10px\"><input type=\"checkbox\" id=\"perm-" + u.id + "-subir_documentos\" " + (mods.includes('subir_documentos')||esAdmin?'checked':'') + " " + (esAdmin?'disabled':'') + " style=\"accent-color:#A0684A;width:16px;height:16px;cursor:pointer\"/></td>" +
                   "<td style=\"text-align:center;padding:10px\"><input type=\"checkbox\" id=\"perm-" + u.id + "-ver_clientes_todas\" " + (mods.includes('ver_clientes_todas')||esAdmin?'checked':'') + " " + (esAdmin?'disabled':'') + " title=\"" + (esAdmin?'Los admin ven siempre todas las clientes':'Ver las clientas de todas las asesoras') + "\" style=\"accent-color:#A0684A;width:16px;height:16px;cursor:pointer\"/></td>" +
                   "<td style=\"text-align:center;padding:10px\"><input type=\"checkbox\" id=\"perm-" + u.id + "-cxc_todo\" " + (mods.includes('cxc_todo')||esAdmin?'checked':'') + " " + (esAdmin?'disabled':'') + " title=\"" + (esAdmin?'Los admin ven siempre toda la cartera':'Ver la cartera de todas las asesoras') + "\" style=\"accent-color:#A0684A;width:16px;height:16px;cursor:pointer\"/></td>" +
+                  "<td style=\"text-align:center;padding:10px\"><input type=\"checkbox\" id=\"perm-" + u.id + "-mercately_todas\" " + (mods.includes('mercately_todas')||esAdmin?'checked':'') + " " + (esAdmin?'disabled':'') + " title=\"" + (esAdmin?'Los admin ven siempre todas las clientas de Mercately':'Ver las clientas de Mercately de todas las asesoras') + "\" style=\"accent-color:#A0684A;width:16px;height:16px;cursor:pointer\"/></td>" +
                   celdaConfig + "</tr>";
               }).join('')}
             </tbody>
@@ -4519,6 +4521,7 @@ async function guardarTodosPermisos(){
       if(document.getElementById('perm-'+id+'-editar_planificacion')?.checked) mods.push('editar_planificacion');
       if(document.getElementById('perm-'+id+'-subir_documentos')?.checked) mods.push('subir_documentos');
       if(document.getElementById('perm-'+id+'-cxc_todo')?.checked) mods.push('cxc_todo');
+      if(document.getElementById('perm-'+id+'-mercately_todas')?.checked) mods.push('mercately_todas');
       if(document.getElementById('perm-'+id+'-ver_clientes_todas')?.checked) mods.push('ver_clientes_todas');
       await fetch('/api/usuarios/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({modulos:mods.join(',')})});
     }));
@@ -13761,7 +13764,7 @@ async function renderCxc(){
           <div style="font-size:17px;font-weight:800;color:var(--brown);white-space:nowrap">${money(g.total)}</div>
         </div>
         <div id="${id}" style="display:${abierto?'block':'none'};border-top:1px solid var(--border);overflow-x:auto">
-          <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:720px">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px">
             <thead><tr style="background:#faf9f8;border-bottom:1px solid var(--border)">
               <th style="padding:7px 16px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Clienta</th>
               ${TRAMOS.map(([k,lbl])=>`<th style="padding:7px 8px;text-align:right;font-size:10px;color:var(--muted);text-transform:uppercase;white-space:nowrap">${lbl}</th>`).join('')}
@@ -13837,7 +13840,165 @@ function navGoMercately(){
     document.getElementById('nav-clientes')?.classList.add('active');
   }, 30);
 }
-window._mcyF = window._mcyF || { q:'', provincia:'', asesora:'', ciudad:'', page:1 };
+window._mcyF = window._mcyF || { q:'', provincia:'', asesora:'', ciudad:'', sector:'', sin_etiqueta:'', page:1 };
+
+// ── Catálogo Provincia → Ciudad → Sector (compartido; las asesoras pueden agregar) ──
+async function mcyCargarGeo(){
+  try{ const r = await fetch('/api/geo', { cache:'no-store' }); const d = await r.json();
+    if(d && d.ok){
+      const g = { provincias: d.provincias || [], ciudades: {}, sectores: {}, uso: {} };
+      d.lugares.forEach(l => {
+        const kc = l.provincia + '|' + l.ciudad;
+        if(!l.sector){ (g.ciudades[l.provincia] = g.ciudades[l.provincia] || []).push(l.ciudad); g.sectores[kc] = g.sectores[kc] || []; }
+        else (g.sectores[kc] = g.sectores[kc] || []).push(l.sector);
+      });
+      (d.uso||[]).forEach(u => { g.uso[u.provincia+'|'+u.ciudad+'|'+(u.sector||'')] = u.n; g.uso[u.provincia+'|'+u.ciudad] = (g.uso[u.provincia+'|'+u.ciudad]||0) + u.n; });
+      Object.values(g.ciudades).forEach(l => l.sort((a,b)=>a.localeCompare(b,'es')));
+      Object.values(g.sectores).forEach(l => l.sort((a,b)=>a.localeCompare(b,'es')));
+      window._geo = g;
+    }
+  }catch(e){}
+  return window._geo || { provincias:[], ciudades:{}, sectores:{}, uso:{} };
+}
+// Color pastel fijo por nombre (misma ciudad = mismo color en toda la app)
+function mcyColor(txt){
+  let h = 0; String(txt||'').toUpperCase().split('').forEach(c => { h = (h*31 + c.charCodeAt(0)) % 360; });
+  return { bg:`hsl(${h},70%,93%)`, bd:`hsl(${h},45%,72%)`, tx:`hsl(${h},45%,28%)` };
+}
+const _mcyNz = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim();
+function mcyProvDe(txt){ const g = window._geo||{}; return (g.provincias||[]).find(p => _mcyNz(p) === _mcyNz(txt)) || ''; }
+function mcyPedirProvincia(sugerida){
+  const g = window._geo||{};
+  const lista = (g.provincias||[]).map((p,i)=>(i+1)+'. '+p).join('\n');
+  const r = prompt('¿De qué provincia es la ciudad nueva? Escribe el nombre o el número:\n\n' + lista, sugerida || '');
+  if(r === null) return null;
+  const n = parseInt(r); if(!isNaN(n) && g.provincias[n-1]) return g.provincias[n-1];
+  const p = mcyProvDe(r); if(!p){ alert('No reconozco esa provincia.'); return null; }
+  return p;
+}
+async function mcyCrearLugar(provincia, ciudad, sector){
+  const r = await fetch('/api/geo', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ provincia, ciudad, sector }) });
+  const d = await r.json(); if(!d.ok) throw new Error(d.error || 'error');
+  await mcyCargarGeo();
+  return d.lugar;
+}
+function mcyOpcionesCiudad(provFila, valor){
+  const g = window._geo||{}; const esc = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const provs = (g.provincias||[]).filter(p => (g.ciudades[p]||[]).length);
+  provs.sort((a,b) => (b===provFila) - (a===provFila));          // la provincia de la clienta primero
+  return `<option value="">— ciudad —</option>` + provs.map(p => `<optgroup label="${esc(p)}">${(g.ciudades[p]||[]).map(c => { const v = p+'|'+c; return `<option value="${esc(v)}" ${v===valor?'selected':''}>${esc(c)}</option>`; }).join('')}</optgroup>`).join('')
+    + `<option value="__nueva">＋ Nueva ciudad…</option>`;
+}
+function mcyCeldaSector(x){
+  const g = window._geo||{}; const esc = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  if(!x.ciudad) return '<span style="color:#d6d0c8;font-size:11px">escoge ciudad</span>';
+  const lista = g.sectores[x.provincia+'|'+x.ciudad] || [];
+  const col = x.sector ? mcyColor(x.sector) : null;
+  return `<select onchange="mcyEtSector('${esc(x.id)}',this)" style="max-width:170px;padding:4px 6px;border-radius:12px;font-size:11px;border:1px solid ${col?col.bd:'var(--border)'};background:${col?col.bg:'white'};color:${col?col.tx:'var(--muted)'}">
+    <option value="">— sector —</option>${lista.map(sc => `<option value="${esc(sc)}" ${sc===x.sector?'selected':''}>${esc(sc)}</option>`).join('')}
+    <option value="__nuevo">＋ Nuevo sector…</option></select>`;
+}
+function mcyCeldaCiudad(x){
+  const esc = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const valor = x.ciudad ? x.provincia+'|'+x.ciudad : '';
+  const col = x.ciudad ? mcyColor(x.ciudad) : null;
+  return `<select onchange="mcyEtCiudad('${esc(x.id)}',this)" style="max-width:160px;padding:4px 6px;border-radius:12px;font-size:11px;font-weight:${col?600:400};border:1px solid ${col?col.bd:'var(--border)'};background:${col?col.bg:'white'};color:${col?col.tx:'var(--muted)'}">${mcyOpcionesCiudad(x.provincia, valor)}</select>`
+    + (!x.ciudad && x.ciudad_mcy ? `<div style="font-size:9px;color:var(--muted);margin-top:2px" title="Lo que dice Mercately">Mercately: ${esc(x.ciudad_mcy)}</div>` : '');
+}
+async function mcyGuardarEtiqueta(x, provincia, ciudad, sector){
+  const r = await fetch('/api/mercately/etiqueta', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cliente_id:x.id, provincia, ciudad, sector }) });
+  const d = await r.json(); if(!d.ok) throw new Error(d.error || 'error');
+  x.provincia = ciudad ? d.provincia : x.provincia_mcy; x.ciudad = ciudad ? d.ciudad : null; x.sector = ciudad ? d.sector : null;
+}
+function mcyRepintarFila(x){
+  const c1 = document.getElementById('mcy-c-'+x.id), c2 = document.getElementById('mcy-s-'+x.id), c3 = document.getElementById('mcy-p-'+x.id);
+  if(c1) c1.innerHTML = mcyCeldaCiudad(x);
+  if(c2) c2.innerHTML = mcyCeldaSector(x);
+  if(c3) c3.textContent = x.provincia || '—';
+}
+async function mcyEtCiudad(id, sel){
+  const x = (window._mcyFilas||{})[id]; if(!x) return;
+  let v = sel.value;
+  try{
+    if(v === '__nueva'){
+      const nombre = (prompt('Nombre de la ciudad nueva:') || '').trim();
+      if(!nombre){ mcyRepintarFila(x); return; }
+      const prov = mcyPedirProvincia(x.provincia || mcyProvDe(x.ciudad_mcy)); if(!prov){ mcyRepintarFila(x); return; }
+      const l = await mcyCrearLugar(prov, nombre, '');
+      v = l.provincia + '|' + l.ciudad;
+    }
+    if(!v){ await mcyGuardarEtiqueta(x, '', '', ''); }
+    else { const [p, c] = v.split('|'); await mcyGuardarEtiqueta(x, p, c, ''); }
+    mcyRepintarFila(x);
+  }catch(e){ alert('No se pudo guardar: ' + e.message); mcyRepintarFila(x); }
+}
+async function mcyEtSector(id, sel){
+  const x = (window._mcyFilas||{})[id]; if(!x || !x.ciudad) return;
+  let v = sel.value;
+  try{
+    if(v === '__nuevo'){
+      const nombre = (prompt('Nombre del sector nuevo en ' + x.ciudad + ':') || '').trim();
+      if(!nombre){ mcyRepintarFila(x); return; }
+      const l = await mcyCrearLugar(x.provincia, x.ciudad, nombre);
+      v = l.sector;
+    }
+    await mcyGuardarEtiqueta(x, x.provincia, x.ciudad, v);
+    mcyRepintarFila(x);
+  }catch(e){ alert('No se pudo guardar: ' + e.message); mcyRepintarFila(x); }
+}
+// Admin: corregir o borrar ciudades y sectores del catálogo
+async function mcyGeoRenombrar(provincia, ciudad, sector){
+  const nuevo = (prompt('Nuevo nombre para "' + (sector || ciudad) + '":', sector || ciudad) || '').trim();
+  if(!nuevo || nuevo === (sector || ciudad)) return;
+  const r = await fetch('/api/geo', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ provincia, ciudad, sector, nuevo }) });
+  const d = await r.json(); if(!d.ok){ alert(d.error || 'No se pudo'); return; }
+  window._mcyGeoAbierto = true; renderMercatelyCli();
+}
+async function mcyGeoBorrar(provincia, ciudad, sector){
+  const n = ((window._geo||{}).uso||{})[provincia+'|'+ciudad+(sector?'|'+sector:'')] || 0;
+  const que = sector ? 'el sector "' + sector + '" de ' + ciudad : 'la ciudad "' + ciudad + '" con TODOS sus sectores';
+  if(!confirm('¿Borrar ' + que + '?' + (n ? '\n\n' + n + ' clienta(s) etiquetadas ahí quedarán sin ' + (sector ? 'sector' : 'ciudad ni sector') + '.' : ''))) return;
+  const r = await fetch('/api/geo', { method:'DELETE', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ provincia, ciudad, sector }) });
+  const d = await r.json(); if(!d.ok){ alert(d.error || 'No se pudo'); return; }
+  window._mcyGeoAbierto = true; renderMercatelyCli();
+}
+async function mcyGeoAgregar(provincia, ciudad){
+  try{
+    if(!ciudad){
+      const prov = provincia || mcyPedirProvincia(''); if(!prov) return;
+      const nombre = (prompt('Nombre de la ciudad nueva en ' + prov + ':') || '').trim(); if(!nombre) return;
+      await mcyCrearLugar(prov, nombre, '');
+    } else {
+      const nombre = (prompt('Sector nuevo en ' + ciudad + ':') || '').trim(); if(!nombre) return;
+      await mcyCrearLugar(provincia, ciudad, nombre);
+    }
+    window._mcyGeoAbierto = true; renderMercatelyCli();
+  }catch(e){ alert('No se pudo: ' + e.message); }
+}
+function mcyTarjetaGeo(esAdmin){
+  const g = window._geo||{}; const esc = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const js = v => esc(String(v||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
+  const provs = (g.provincias||[]).filter(p => (g.ciudades[p]||[]).length);
+  const nCiud = provs.reduce((a,p)=>a+(g.ciudades[p]||[]).length,0);
+  const nSect = Object.values(g.sectores||{}).reduce((a,l)=>a+l.length,0);
+  const btn = 'background:none;border:none;cursor:pointer;padding:0 2px;font-size:11px';
+  return `<details class="card" style="margin-bottom:12px" ${window._mcyGeoAbierto?'open':''} ontoggle="window._mcyGeoAbierto=this.open">
+    <summary style="cursor:pointer;font-size:13px;font-weight:600"><i class="ti ti-map-2" style="margin-right:6px;color:var(--brown)"></i>Ciudades y sectores
+      <span style="font-weight:400;color:var(--muted)"> · ${nCiud} ciudades · ${nSect} sectores</span></summary>
+    <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Es la lista de donde se escoge la ciudad y el sector de cada clienta (solo en la app, no se manda a Mercately). Si falta alguno, se puede crear al etiquetar o aquí.${esAdmin?' Tú puedes corregir (<i class="ti ti-pencil"></i>) o borrar (×).':''}</div>
+    <div style="max-height:420px;overflow-y:auto">
+    ${provs.map(p => `<div style="margin:10px 0 4px;font-size:10px;font-weight:700;color:var(--muted);letter-spacing:1px">${esc(p)}</div>
+      ${(g.ciudades[p]||[]).map(c => { const col = mcyColor(c); const ss = g.sectores[p+'|'+c]||[];
+        return `<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:4px 0 8px">
+          <span style="padding:3px 10px;border-radius:12px;font-size:11px;font-weight:600;background:${col.bg};border:1px solid ${col.bd};color:${col.tx}">${esc(c)}
+            ${esAdmin?`<button title="Corregir" onclick="mcyGeoRenombrar('${js(p)}','${js(c)}','')" style="${btn};color:${col.tx}"><i class="ti ti-pencil"></i></button><button title="Borrar" onclick="mcyGeoBorrar('${js(p)}','${js(c)}','')" style="${btn};color:#dc2626">×</button>`:''}</span>
+          ${ss.map(sc => { const k = mcyColor(sc); return `<span style="padding:2px 9px;border-radius:12px;font-size:11px;background:${k.bg};border:1px solid ${k.bd};color:${k.tx}">${esc(sc)}${esAdmin?`<button title="Corregir" onclick="mcyGeoRenombrar('${js(p)}','${js(c)}','${js(sc)}')" style="${btn};color:${k.tx}"><i class="ti ti-pencil"></i></button><button title="Borrar" onclick="mcyGeoBorrar('${js(p)}','${js(c)}','${js(sc)}')" style="${btn};color:#dc2626">×</button>`:''}</span>`; }).join('')}
+          <button onclick="mcyGeoAgregar('${js(p)}','${js(c)}')" style="padding:2px 8px;border-radius:12px;font-size:11px;border:1px dashed var(--brown);background:white;color:var(--brown);cursor:pointer">＋ sector</button>
+        </div>`; }).join('')}`).join('')}
+    </div>
+    <button onclick="mcyGeoAgregar('','')" style="margin-top:8px;padding:6px 12px;font-size:11px;border-radius:8px;border:1px dashed var(--brown);background:white;color:var(--brown);cursor:pointer"><i class="ti ti-plus"></i> Nueva ciudad</button>
+  </details>`;
+}
 
 async function renderMercatelyCli(){
   const main = document.getElementById('main'); if(!main) return;
@@ -13845,7 +14006,7 @@ async function renderMercatelyCli(){
   main.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i></div>';
   let res = null, ag = null;
   try{
-    const [r1, r2] = await Promise.all([fetch('/api/mercately/resumen'), esAdmin ? fetch('/api/mercately/agentes') : Promise.resolve(null)]);
+    const [r1, r2] = await Promise.all([fetch('/api/mercately/resumen'), esAdmin ? fetch('/api/mercately/agentes') : Promise.resolve(null), mcyCargarGeo()]);
     res = await r1.json(); if(r2) ag = await r2.json();
   }catch(e){}
   if(!res || !res.ok){ main.innerHTML = '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">No se pudo cargar Mercately.'+(res&&res.error?'<div style="color:#dc2626;margin-top:6px">'+String(res.error).replace(/</g,'&lt;')+'</div>':'')+'</div>'; return; }
@@ -13871,6 +14032,10 @@ async function renderMercatelyCli(){
       <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#16a34a;margin-right:5px"></span><b>${(fu.contifico||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">asesora de Contifico</span></span>
       <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#d97706;margin-right:5px"></span><b>${(fu.mercately||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">por agente de Mercately (no están en Contifico o sin categoría)</span></span>
       <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#9ca3af;margin-right:5px"></span><b>${(fu.ninguna||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">sin asesora</span></span>
+    </div>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:6px;font-size:12px">
+      <span><i class="ti ti-tag" style="color:var(--brown);margin-right:4px"></i><b>${((res.etiquetadas||{}).ciudad||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">con ciudad (${pct((res.etiquetadas||{}).ciudad||0)})</span></span>
+      <span><b>${((res.etiquetadas||{}).sector||0).toLocaleString('en-US')}</b> <span style="color:var(--muted)">con sector (${pct((res.etiquetadas||{}).sector||0)})</span></span>
     </div>
     ${!ctf.ultima && !cs.enCurso ? `<div style="font-size:11px;color:#b45309;margin-top:8px">Todavía no se han leído las fichas de Contifico: por ahora todo sale del agente de Mercately.${esAdmin?' Pulsa <b>Sincronizar Contifico</b>.':''}</div>`:''}
   </div>` : '';
@@ -13918,7 +14083,7 @@ async function renderMercatelyCli(){
 
   main.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
-      <div style="font-size:16px;font-weight:600"><i class="ti ti-brand-whatsapp" style="margin-right:8px;color:var(--brown)"></i>Clientas de Mercately
+      <div style="font-size:16px;font-weight:600"><i class="ti ti-brand-whatsapp" style="margin-right:8px;color:var(--brown)"></i>${res.todo?'Clientas de Mercately':'Mis clientas de Mercately'}
         <span style="font-size:12px;font-weight:400;color:var(--muted)">· ${res.total.toLocaleString('en-US')}</span></div>
       <div style="display:flex;align-items:center;gap:10px">
         <span style="font-size:11px;color:var(--muted)">${sync.enCurso?`<b style="color:var(--brown)">sincronizando · página ${sync.pagina} de ${sync.paginas||'?'} · ${(sync.guardadas||0).toLocaleString('en-US')} clientas · ${(sync.descartadas||0).toLocaleString('en-US')} sin agente ignoradas</b>`:'Actualizado '+esc(fecha)}${sync.error&&!sync.enCurso?' · <span style="color:#b91c1c">'+esc(sync.error)+'</span>':''}</span>
@@ -13928,6 +14093,7 @@ async function renderMercatelyCli(){
     ${res.total===0 && !sync.enCurso ? '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">Todavía no se han traído las clientas de Mercately.'+(esAdmin?' Pulsa <b>Sincronizar ahora</b>: tarda unos minutos (son ~15.000).':'')+'</div>' : ''}
     ${cardCtf}
     ${cardAgentes}
+    ${mcyTarjetaGeo(esAdmin)}
     ${res.total ? matriz : ''}
     <div id="mcy-lista"></div>`;
   clearTimeout(window._mcyTimer);
@@ -13951,10 +14117,16 @@ async function mcyCargarLista(res){
   const esc = v => String(v==null?'':v).replace(/</g,'&lt;').replace(/"/g,'&quot;');
   const corto = n => (typeof nombreCorto==='function' ? nombreCorto(n) : n) || n;
   const qs = new URLSearchParams({ page: F.page });
-  ['q','provincia','asesora','ciudad'].forEach(k => { if(F[k]) qs.set(k, F[k]); });
+  ['q','provincia','asesora','ciudad','sector','sin_etiqueta'].forEach(k => { if(F[k]) qs.set(k, F[k]); });
   let d = null;
   try{ const r = await fetch('/api/mercately/clientes?' + qs); d = await r.json(); }catch(e){}
   if(!d || !d.ok){ c.innerHTML = '<div style="color:#dc2626;font-size:12px">No se pudo cargar la lista.</div>'; return; }
+  window._mcyFilas = {};
+  d.clientes.forEach(x => { x.provincia_mcy = x.prov_fuente === 'app' ? null : x.provincia; window._mcyFilas[x.id] = x; });
+  const g = window._geo || { ciudades:{}, sectores:{} };
+  const ciudadesFiltro = []; Object.entries(g.ciudades||{}).forEach(([p,l]) => l.forEach(ci => { if(!F.provincia || F.provincia===p) ciudadesFiltro.push(ci); }));
+  ciudadesFiltro.sort((a,b)=>a.localeCompare(b,'es'));
+  const sectoresFiltro = F.ciudad ? [...new Set(Object.entries(g.sectores||{}).filter(([k]) => k.split('|')[1].toUpperCase() === F.ciudad.toUpperCase()).flatMap(([,l]) => l))].sort((a,b)=>a.localeCompare(b,'es')) : [];
   const hace = iso => { if(!iso) return '—'; const dd = Math.floor((Date.now() - new Date(iso).getTime())/86400000); return dd < 1 ? 'hoy' : dd < 31 ? 'hace '+dd+' d' : dd < 365 ? 'hace '+Math.round(dd/30)+' m' : 'hace '+Math.round(dd/365)+' a'; };
   c.innerHTML = `<div class="card" style="padding:0">
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 14px;border-bottom:1px solid var(--border)">
@@ -13964,22 +14136,32 @@ async function mcyCargarLista(res){
         <option value="">Todas las provincias</option>${(res.provincias||[]).map(p=>`<option ${F.provincia===p?'selected':''}>${esc(p)}</option>`).join('')}</select>
       ${res.todo?`<select onchange="mcyFiltrar({asesora:this.value})" style="padding:8px;border:1px solid var(--border);border-radius:8px;font-size:12px">
         <option value="">Todas las asesoras</option>${(res.asesoras||[]).map(a=>`<option value="${esc(a)}" ${F.asesora===a?'selected':''}>${esc(corto(a))}</option>`).join('')}</select>`:''}
-      <button onclick="window._mcyF={q:'',provincia:'',asesora:'',ciudad:'',page:1};renderMercatelyCli()" style="padding:8px 11px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer">Limpiar</button>
+      <select onchange="mcyFiltrar({ciudad:this.value,sector:''})" style="padding:8px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+        <option value="">Todas las ciudades</option>${[...new Set(ciudadesFiltro)].map(ci=>`<option value="${esc(ci)}" ${F.ciudad===ci?'selected':''}>${esc(ci)}</option>`).join('')}</select>
+      ${F.ciudad?`<select onchange="mcyFiltrar({sector:this.value})" style="padding:8px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+        <option value="">Todos los sectores</option>${sectoresFiltro.map(sc=>`<option value="${esc(sc)}" ${F.sector===sc?'selected':''}>${esc(sc)}</option>`).join('')}</select>`:''}
+      <select onchange="mcyFiltrar({sin_etiqueta:this.value})" style="padding:8px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+        <option value="">Etiquetadas y sin etiquetar</option>
+        <option value="ciudad" ${F.sin_etiqueta==='ciudad'?'selected':''}>Sin ciudad</option>
+        <option value="sector" ${F.sin_etiqueta==='sector'?'selected':''}>Sin sector</option></select>
+      <button onclick="window._mcyF={q:'',provincia:'',asesora:'',ciudad:'',sector:'',sin_etiqueta:'',page:1};renderMercatelyCli()" style="padding:8px 11px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer">Limpiar</button>
       <span style="font-size:11px;color:var(--muted);margin-left:auto">${d.total.toLocaleString('en-US')} clienta${d.total!==1?'s':''}</span>
     </div>
-    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;min-width:720px">
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px">
       <thead><tr style="background:#faf9f8">
         <th style="padding:7px 14px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Clienta</th>
         <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Teléfono</th>
         <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Ciudad</th>
+        <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Sector</th>
         <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Provincia</th>
         <th style="padding:7px 10px;text-align:left;font-size:10px;color:var(--muted);text-transform:uppercase">Asesora</th>
         <th style="padding:7px 14px;text-align:right;font-size:10px;color:var(--muted);text-transform:uppercase">Último chat</th></tr></thead>
       <tbody>${d.clientes.map((x,i)=>`<tr style="border-top:0.5px solid var(--border);background:${i%2?'#f6f3ef':'white'}">
         <td style="padding:7px 14px;font-weight:500">${esc(x.nombre)}${x.nombre_ctf&&String(x.nombre_ctf).trim().toUpperCase()!==String(x.nombre||'').trim().toUpperCase()?`<div style="font-size:10px;color:var(--muted);font-weight:400">Contifico: ${esc(x.nombre_ctf)}</div>`:''}</td>
         <td style="padding:7px 10px;color:var(--muted);white-space:nowrap">${esc(x.telefono)}</td>
-        <td style="padding:7px 10px">${esc(x.ciudad)||'<span style="color:#d6d0c8">—</span>'}</td>
-        <td style="padding:7px 10px">${x.provincia?esc(x.provincia)+(x.prov_fuente&&x.prov_fuente!=='etiqueta'?`<span title="Deducida de ${esc(x.prov_fuente)}, no de la etiqueta de Mercately" style="font-size:9px;color:var(--muted);margin-left:4px">(${esc(x.prov_fuente)})</span>`:''):'<span style="color:#d6d0c8">—</span>'}</td>
+        <td style="padding:5px 8px" id="mcy-c-${esc(x.id)}">${mcyCeldaCiudad(x)}</td>
+        <td style="padding:5px 8px" id="mcy-s-${esc(x.id)}">${mcyCeldaSector(x)}</td>
+        <td style="padding:7px 10px" id="mcy-p-${esc(x.id)}">${x.provincia?esc(x.provincia)+(x.prov_fuente&&!['etiqueta','app'].includes(x.prov_fuente)?`<span title="Deducida de ${esc(x.prov_fuente)}, no de la etiqueta de Mercately" style="font-size:9px;color:var(--muted);margin-left:4px">(${esc(x.prov_fuente)})</span>`:''):'<span style="color:#d6d0c8">—</span>'}</td>
         <td style="padding:7px 10px;white-space:nowrap">${x.asesora&&x.asesora!=='Sin asesora'?`<span title="${x.fuente_asesora==='contifico'?'De Contifico (categoría '+esc(x.cat_ctf)+')':'Del agente de Mercately'}" style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:${x.fuente_asesora==='contifico'?'#16a34a':'#d97706'}"></span>`+esc(corto(x.asesora)):'<span style="color:#9ca3af">sin asesora</span>'}</td>
         <td style="padding:7px 14px;text-align:right;color:var(--muted);white-space:nowrap">${hace(x.ultima_interaccion)}</td></tr>`).join('')}</tbody>
     </table></div>
