@@ -12132,7 +12132,13 @@ function metricasImportacion(r){
       if (q.get('provincia')) {
         if (q.get('provincia') === 'SIN PROVINCIA') cond.push('provincia IS NULL'); else add('provincia = ?', q.get('provincia'));
       }
-      if (q.get('ciudad')) add('UPPER(ciudad) = UPPER(?)', q.get('ciudad'));
+      // Ciudad: la etiquetada en la app; si no tiene, la que dice Mercately (texto libre,
+      // por eso se busca contenida: "IBARRA - IMBABURA" también es Ibarra)
+      if (q.get('ciudad')) {
+        par.push(q.get('ciudad').trim()); const kc = par.length;
+        cond.push(`(UPPER(unaccent_simple(ciudad)) = UPPER(unaccent_simple($${kc}))
+          OR (ciudad IS NULL AND UPPER(unaccent_simple(ciudad_mcy)) LIKE '%' || UPPER(unaccent_simple($${kc})) || '%'))`);
+      }
       if (q.get('sector')) add('UPPER(sector) = UPPER(?)', q.get('sector'));
       if (q.get('sin_etiqueta') === 'ciudad') cond.push('ciudad IS NULL');
       if (q.get('sin_etiqueta') === 'sector') cond.push("COALESCE(sector,'') = ''");
