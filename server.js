@@ -4382,7 +4382,7 @@ const RUTAS_CONFIG_ESCRIBE = [
   /^\/api\/categorias-asesora/, /^\/api\/sku-por-marca/,
   // Escribir en Contifico la reasignación de clientas: solo quien tiene Configuración
   /^\/api\/asignacion\/(excel|aplicar|contifico)/, /^\/api\/renombrar-nombre/,
-  /^\/api\/mercately\/(agentes|sync)/
+  /^\/api\/mercately\/(agentes|sync|categorias)/
 ];
 
 // Los módulos no viajan en la sesión (y las sesiones duran meses), así que se
@@ -9656,17 +9656,62 @@ function metricasImportacion(r){
   // entra alguien nuevo se cambia a dónde apunta el código y la cartera se mueve entera.
   // Mismo mapa, con la clave sin espacios/puntos/tildes (igual que cat_key() en SQL)
   const catKey = t => String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  // Deducir la asesora del nombre de la categoría de Contifico:
+  //   "Ase. DanielaV" → Daniela V… · "Ase. MaFerG" → Ma… Fer… G… · "Prof. LisethG" → Liseth G…
+  // Solo si calza con UNA sola usuaria (o su alias de Contifico). "Cliente PVP" no es de nadie.
+  function levenshtein(a, b){
+    const m = a.length, n = b.length; if (Math.abs(m - n) > 2) return 9;
+    const d = Array.from({length:m+1}, (_,i) => [i, ...Array(n).fill(0)]); for (let j=1;j<=n;j++) d[0][j]=j;
+    for (let i=1;i<=m;i++) for (let j=1;j<=n;j++) d[i][j] = Math.min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1] + (a[i-1]===b[j-1]?0:1));
+    return d[m][n];
+  }
+  function deducirAsesoraCategoria(categoria, usuarios){
+    const m = String(categoria||'').trim().match(/^(ase|asesora|prof|profesional|cap|capacitadora)\.?\s*(.+)$/i);
+    if (!m) return null;
+    const partes = (m[2].normalize('NFD').replace(/[\u0300-\u036f]/g,'').match(/[A-Z][a-z]*|[a-z]+/g) || []).map(x => x.toUpperCase());
+    if (!partes.length) return null;
+    const nz = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+    const calza = nombre => {
+      const toks = nz(nombre).split(/[^A-Z]+/).filter(Boolean);
+      let i = 0;
+      for (let k = 0; k < partes.length; k++) {
+        const p = partes[k];
+        while (i < toks.length && !(toks[i].startsWith(p) || (k === 0 && p.length >= 5 && levenshtein(p, toks[i]) <= 1))) i++;
+        if (i >= toks.length) return false;
+        i++;
+      }
+      return true;
+    };
+    const hits = new Set();
+    usuarios.forEach(u => {
+      const variantes = [u.nombre, ...String(u.nombre_contifico||'').split(',')].map(x => x.trim()).filter(Boolean);
+      if (variantes.some(calza)) hits.add(u.nombre);
+    });
+    return hits.size === 1 ? [...hits][0] : null;
+  }
+  async function usuariosParaCategorias(){
+    try { return (await pool.query(`SELECT nombre, nombre_contifico, activo FROM usuarios WHERE rol IN ('asesora','jefa_ventas','admin','administrativo') ORDER BY activo DESC`)).rows; }
+    catch(e) { return []; }
+  }
+  // Mapa clave → asesora: lo guardado manda; lo que no está guardado se deduce del nombre
   async function mapaCategoriasKey(){
-    const m = await mapaCategorias(), out = {};
-    Object.entries(m).forEach(([k,v]) => { const kk = catKey(k); if (kk) out[kk] = v; });
+    const m = await mapaCategorias(true), out = {}, deNadie = new Set();
+    // "(nadie)" = se dijo a propósito que esa categoría no es de ninguna asesora
+    Object.entries(m).forEach(([k,v]) => { const kk = catKey(k); if (!kk) return; if (v === '(nadie)') deNadie.add(kk); else out[kk] = v; });
+    try {
+      const cats = (await pool.query(`SELECT DISTINCT categoria FROM contifico_personas WHERE categoria IS NOT NULL`)).rows.map(r => r.categoria);
+      const us = await usuariosParaCategorias();
+      cats.forEach(c => { const k = catKey(c); if (k && !out[k] && !deNadie.has(k)) { const a = deducirAsesoraCategoria(c, us); if (a) out[k] = a; } });
+    } catch(e) {}
     return out;
   }
-  async function mapaCategorias(){
+  async function mapaCategorias(incluirNadie){
     try {
       const raw = await getConfigApp('categorias_asesora', null);
       const m = raw ? JSON.parse(raw) : {};
       const out = {};
-      Object.entries(m).forEach(([k,v]) => { if(k) out[String(k).trim().toUpperCase()] = v; });
+      // "(nadie)" marca una categoría que a propósito no es de ninguna asesora
+      Object.entries(m).forEach(([k,v]) => { if(k && (incluirNadie || v !== '(nadie)')) out[String(k).trim().toUpperCase()] = v; });
       return out;
     } catch(e) { return {}; }
   }
@@ -11837,6 +11882,40 @@ function metricasImportacion(r){
           ORDER BY provincia NULLS LAST, ciudad NULLS LAST, nombre LIMIT 100 OFFSET ${(pagina - 1) * 100}`, par);
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, total, pagina, paginas: Math.ceil(total / 100), clientes: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Categorías de Contifico → asesora (para la tarjeta del panel Mercately)
+  if (urlPath === '/api/mercately/categorias' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const guardado = await mapaCategorias(true);
+      const guardK = {}; Object.entries(guardado).forEach(([k,v]) => { guardK[catKey(k)] = v; });   // puede ser "(nadie)"
+      const us = await usuariosParaCategorias();
+      const r = await pool.query(`SELECT categoria, COUNT(*)::int n FROM contifico_personas WHERE categoria IS NOT NULL GROUP BY 1 ORDER BY 2 DESC`);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, usuarias: us.filter(u => u.activo !== false).map(u => u.nombre).concat(us.filter(u => u.activo === false).map(u => u.nombre)),
+        categorias: r.rows.map(x => ({ categoria: x.categoria, clientas: x.n, guardada: guardK[catKey(x.categoria)] || '', sugerida: deducirAsesoraCategoria(x.categoria, us) || '' })) }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Guardar el enlace (se suma al mapa de categorías que ya usa Cartera asignada)
+  if (urlPath === '/api/mercately/categorias' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      const raw = await getConfigApp('categorias_asesora', null);
+      const mapa = raw ? JSON.parse(raw) : {};
+      const actualK = {}; Object.keys(mapa).forEach(k => { actualK[catKey(k)] = k; });
+      Object.entries(b.mapa || {}).forEach(([cat, ase]) => {
+        const k = String(cat||'').trim().toUpperCase(); if (!k) return;
+        const viejo = actualK[catKey(k)]; if (viejo && viejo !== k) delete mapa[viejo];
+        const n = String(ase||'').trim();
+        if (n) mapa[k] = n; else delete mapa[k];
+      });
+      await setConfigApp('categorias_asesora', JSON.stringify(mapa));
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, mapa }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }

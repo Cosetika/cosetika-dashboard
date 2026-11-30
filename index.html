@@ -14006,8 +14006,10 @@ async function renderMercatelyCli(){
   main.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i></div>';
   let res = null, ag = null;
   try{
-    const [r1, r2] = await Promise.all([fetch('/api/mercately/resumen'), esAdmin ? fetch('/api/mercately/agentes') : Promise.resolve(null), mcyCargarGeo()]);
+    const [r1, r2, , r4] = await Promise.all([fetch('/api/mercately/resumen'), esAdmin ? fetch('/api/mercately/agentes') : Promise.resolve(null), mcyCargarGeo(),
+      esAdmin ? fetch('/api/mercately/categorias') : Promise.resolve(null)]);
     res = await r1.json(); if(r2) ag = await r2.json();
+    if(r4){ try{ window._mcyCats = await r4.json(); }catch(e){ window._mcyCats = null; } }
   }catch(e){}
   if(!res || !res.ok){ main.innerHTML = '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">No se pudo cargar Mercately.'+(res&&res.error?'<div style="color:#dc2626;margin-top:6px">'+String(res.error).replace(/</g,'&lt;')+'</div>':'')+'</div>'; return; }
   const esc = v => String(v==null?'':v).replace(/</g,'&lt;').replace(/"/g,'&quot;');
@@ -14039,6 +14041,29 @@ async function renderMercatelyCli(){
     </div>
     ${!ctf.ultima && !cs.enCurso ? `<div style="font-size:11px;color:#b45309;margin-top:8px">Todavía no se han leído las fichas de Contifico: por ahora todo sale del agente de Mercately.${esAdmin?' Pulsa <b>Sincronizar Contifico</b>.':''}</div>`:''}
   </div>` : '';
+
+  // Categorías de Contifico → asesora (solo admin). Es lo que hace que una clienta de
+  // Contifico sea de una asesora. Lo no guardado se deduce del nombre ("Ase. DanielaV").
+  let cardCats = '';
+  const kc = window._mcyCats;
+  if(esAdmin && kc && kc.ok && kc.categorias.length){
+    const pend = kc.categorias.filter(c => !c.guardada && c.sugerida).length;
+    cardCats = `<details class="card" style="margin-bottom:12px" ${pend||window._mcyCatAbierto?'open':''} ontoggle="window._mcyCatAbierto=this.open">
+      <summary style="cursor:pointer;font-size:13px;font-weight:600"><i class="ti ti-category" style="margin-right:6px;color:#15803d"></i>Categorías de Contifico → asesora
+        ${pend?`<span style="color:#b45309;font-weight:500"> · ${pend} deducidas, por confirmar</span>`:''}</summary>
+      <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">La asesora de cada clienta de Contifico sale de su categoría. Las que no estaban enlazadas se deducen del nombre (ej. "Ase. DanielaV" → Daniela Villegas) y ya se usan; revísalas y pulsa Guardar para dejarlas fijas. Las que no son de nadie (ej. "Cliente PVP") déjalas en "— de nadie —".</div>
+      <table style="width:100%;border-collapse:collapse;font-size:12px">
+        ${kc.categorias.map(c=>{ const v = c.guardada === '(nadie)' ? '' : (c.guardada || c.sugerida); return `<tr style="border-top:0.5px solid var(--border)">
+          <td style="padding:6px 8px"><b>${esc(c.categoria)}</b></td>
+          <td style="padding:6px 8px;color:var(--muted);text-align:right;white-space:nowrap">${(c.clientas||0).toLocaleString('en-US')} clientas</td>
+          <td style="padding:6px 8px"><select class="mcy-cat" data-cat="${esc(c.categoria)}" style="padding:5px 8px;border:1px solid ${!c.guardada&&c.sugerida?'#fde68a':'var(--border)'};border-radius:7px;font-size:12px;background:${!c.guardada&&c.sugerida?'#fffbeb':'white'}">
+            <option value="">— de nadie —</option>
+            ${[...new Set(kc.usuarias)].map(u=>`<option value="${esc(u)}" ${v===u?'selected':''}>${esc(u)}</option>`).join('')}
+          </select>${!c.guardada&&c.sugerida?'<span style="font-size:10px;color:#b45309;margin-left:6px">deducida</span>':''}</td></tr>`; }).join('')}
+      </table>
+      <div style="text-align:right;margin-top:8px"><button onclick="mcyGuardarCategorias()" style="padding:7px 14px;background:#15803d;color:white;border:none;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600">Guardar</button></div>
+    </details>`;
+  }
 
   // Mapa de agentes (solo admin): sin esto nadie "es dueña" de ninguna clienta
   let cardAgentes = '';
@@ -14108,6 +14133,7 @@ async function renderMercatelyCli(){
     </div>
     ${res.total===0 && !sync.enCurso ? '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">Todavía no se han traído las clientas de Mercately.'+(esAdmin?' Pulsa <b>Sincronizar ahora</b>: tarda unos minutos (son ~15.000).':'')+'</div>' : ''}
     ${cardCtf}
+    ${cardCats}
     ${cardAgentes}
     ${mcyTarjetaGeo(esAdmin)}
     ${res.total ? matriz : ''}
@@ -14198,6 +14224,17 @@ async function mcySincronizarCtf(){
   if(!confirm('¿Leer ahora todas las fichas de clientes de Contifico (nombre, teléfono y categoría)?\n\nSolo se lee Contifico, no se cambia nada allá. Tarda unos minutos.')) return;
   try{ await fetch('/api/mercately/sync-contifico', { method:'POST' }); }catch(e){}
   setTimeout(renderMercatelyCli, 1500);
+}
+
+async function mcyGuardarCategorias(){
+  const mapa = {};
+  // "— de nadie —" se guarda como "(nadie)" para que no se vuelva a deducir sola
+  document.querySelectorAll('.mcy-cat').forEach(s => { mapa[s.dataset.cat] = s.value || '(nadie)'; });
+  try{
+    const r = await fetch('/api/mercately/categorias', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ mapa }) });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
+    renderMercatelyCli();
+  }catch(e){ alert('No se pudo guardar: ' + e.message); }
 }
 
 async function mcyGuardarAgentes(){
