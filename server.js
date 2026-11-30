@@ -4194,6 +4194,13 @@ async function initDB() {
         actualizado_por VARCHAR(120), actualizado_at TIMESTAMP DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_mcyet_ciudad ON mcy_etiquetas(ciudad);
+      -- Ciudades y sectores que atiende cada asesora (sector '' = la ciudad entera, gira)
+      CREATE TABLE IF NOT EXISTS asesor_lugares (
+        id SERIAL PRIMARY KEY, asesora VARCHAR(255) NOT NULL, provincia VARCHAR(60) NOT NULL,
+        ciudad VARCHAR(120) NOT NULL, sector VARCHAR(160) NOT NULL DEFAULT '',
+        UNIQUE (asesora, provincia, ciudad, sector)
+      );
+      ALTER TABLE planificacion ADD COLUMN IF NOT EXISTS ciudad VARCHAR(120);
     `);
     const usuarios = [
       { nombre: 'Fernando Espíndola', usuario: 'Fernando', password: '1234', rol: 'admin', modulos: 'ventas,visitas,kpis,inventario,config' },
@@ -4213,7 +4220,7 @@ async function initDB() {
     console.log('DB inicializada');
   } catch(e) { console.error('Error DB:', e.message); }
 }
-initDB().then(() => sembrarGeo()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
+initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
 programarRegeneracionDiaria();
 
 // Primera carga del catálogo de lugares: capitales y ciudades principales de cada
@@ -4253,6 +4260,81 @@ async function sembrarGeo(){
     await setConfigApp('geo_semilla_v1', new Date().toISOString());
     console.log('✓ Catálogo de lugares sembrado');
   } catch(e) { console.error('sembrarGeo:', e.message); }
+}
+
+// Primera carga de "Ciudades y sectores" por asesora, desde lo que había en Visitas
+// (zonas/sectores + provincias). Corre una sola vez. Sectores → su ciudad (Quito o
+// Guayaquil); provincias/ciudades sueltas → esa ciudad como gira (sector '').
+async function sembrarAsesorLugares(){
+  try {
+    if (await getConfigApp('asesor_lugares_semilla_v1', null)) return;
+    const nz = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
+    const usuarios = (await pool.query('SELECT nombre FROM usuarios')).rows.map(r => r.nombre);
+    // Nombre viejo → usuaria actual (mismo primer nombre y algún apellido en común)
+    const actual = n => {
+      if (usuarios.includes(n)) return n;
+      const N = nz(n).split(' ');
+      const c = usuarios.filter(u => { const U = nz(u).split(/[^A-Z]+/).filter(Boolean); return U[0] === N[0] && N.slice(1).some(w => w.length > 2 && U.includes(w)); });
+      return c.length === 1 ? c[0] : n;
+    };
+    const QUITO = ['Cotocollao','Carcelen','Ponceano','Comité del Pueblo','El Inca','Jipijapa','Concepción','Iñaquito','La Carolina','El Bosque','Puembo','Tumbaco','La Pradera','Zámbiza','Nayón','Cumbayá','Valle de los Chillos'];
+    const LISETH = ['San Roque','La Mena Baja','Arrayanes','Inchalillo','Santa Anita','La Magdalena Alta','Lloa','Amaguaña','Conocoto','Alangasí','Pintag','El Quinche','Checa',
+      'Guamaní','La Ecuatoriana','La Ferroviaria','Santa Bárbara','La Libertad','Quitumbe','Chimbacalle','La Magdalena','San Bartolo','Solanda','La Argelia','La Mena','Turubamba','Chillogallo',
+      'Mariscal Sucre','La Floresta','La Gasca','San Juan','Belisario Quevedo','Itchimbía','Centro Histórico','San Marcos'];
+    const GYE = ['Urdesa Central','Floresta','Mucho Lote 1','Centenario','Kennedy Nueva','La Saiba','Los Ceibos','Guasmo Norte','Samborondón','La Garzota 1 y 2','Urdenor 2','Samanes Impares','Los Vergeles','La Pradera Impares','Martha de Roldós','Los Tulipanes','Ciudad Celeste','Vía a Daule','Juan Montalvo','Petrillo','Bellavista','Malecón 2000','Sauces 1,3,5,7,9','Mapasingue Este'];
+    // asesora → { zonas: {zona: [sectores]}, provs: [] }
+    const A = {};
+    const add = (ase, zona, sec) => { const a = actual(ase); A[a] = A[a] || { zonas:{}, provs:[] }; if (sec) (A[a].zonas[zona] = A[a].zonas[zona] || []).push(sec); };
+    QUITO.forEach(x => add('Daniela Villegas Chamorro', 'Sectores Quito', x));
+    LISETH.forEach(x => add('Liseth Gavilanes', 'Zona Quito', x));
+    GYE.forEach(x => add('Nicole Yanira Leon Marquez', 'Sectores Guayaquil', x));
+    const provHard = { 'Daniela Villegas Chamorro':['Tungurahua','Cotopaxi','Chimborazo','Manabí','Pichincha'],
+      'Liseth Gavilanes':['Manta','Santo Domingo','Imbabura','Tulcán','Pichincha'], 'Nicole Yanira Leon Marquez':['Santa Elena','Azuay','El Oro','Machala','Guayas'] };
+    Object.entries(provHard).forEach(([a, l]) => { add(a); A[actual(a)].provs.push(...l); });
+    try { (await pool.query('SELECT asesora, zona, sector FROM asesor_zonas')).rows.forEach(r => add(r.asesora, r.zona || 'Zona', String(r.sector||'').trim())); } catch(e) {}
+    try { (await pool.query('SELECT asesora, provincia FROM asesor_provincias')).rows.forEach(r => { add(r.asesora); A[actual(r.asesora)].provs.push(r.provincia); }); } catch(e) {}
+
+    const geo = (await pool.query(`SELECT provincia, ciudad FROM geo_lugares WHERE sector = ''`)).rows;
+    const capital = {}; geo.forEach(g => { if (!capital[g.provincia]) capital[g.provincia] = g.ciudad; });
+    capital['PICHINCHA'] = 'Quito'; capital['GUAYAS'] = 'Guayaquil'; capital['MANABÍ'] = 'Portoviejo';
+    const GYE_RX = /URDE|SAUCE|KENNEDY|ALBORADA|GARZOTA|SAMANES|CEIBOS|GUASMO|SAMBORON|ORQUIDEA|ROSALES|MAPASINGUE|IMPARES|PARES|VERGELES|TULIPANES|CELESTE|DAULE|BELLAVISTA|MALECON|CENTENARIO|SAIBA|MUCHO LOTE|PETRILLO|MONTALVO|ROLDOS|SALADO|PUERTO AZUL|CEIBOS|ACUARELA|ESTEROS|FORTIN|PROSPERINA|DURAN/;
+    // Ciudad o provincia escrita a mano → { provincia, ciudad }
+    const resolver = txt => {
+      const t = nz(txt); if (!t) return null;
+      const c = geo.find(g => nz(g.ciudad) === t); if (c) return c;
+      const p = PROVINCIAS_NOMBRE.find(x => nz(x) === t || t.includes(nz(x)) || nz(x).includes(t));
+      return p && capital[p] ? { provincia: p, ciudad: capital[p] } : null;
+    };
+    const ins = async (a, p, c, sct) => {
+      await pool.query(`INSERT INTO asesor_lugares (asesora, provincia, ciudad, sector) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [a, p, c, sct]);
+      await pool.query(`INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,'','inicial') ON CONFLICT DO NOTHING`, [p, c]);
+      if (sct) await pool.query(`INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,$3,'inicial') ON CONFLICT DO NOTHING`, [p, c, sct]);
+    };
+    for (const [a, info] of Object.entries(A)) {
+      const casas = new Set();
+      for (const [zona, secs] of Object.entries(info.zonas)) {
+        const zn = nz(zona);
+        let esGye = /GUAYAQUIL/.test(zn) ? true : (/QUITO/.test(zn) ? false : null);
+        if (esGye === null) {
+          const votos = secs.filter(x => GYE_RX.test(nz(x))).length;
+          esGye = votos * 2 > secs.length || (votos > 0 && info.provs.some(p => nz(p) === 'GUAYAS') && !info.provs.some(p => nz(p) === 'PICHINCHA'));
+        }
+        const [p, c] = esGye ? ['GUAYAS','Guayaquil'] : ['PICHINCHA','Quito'];
+        casas.add(c);
+        for (const sct of new Set(secs)) {
+          await ins(a, p, c, sct);
+          // Si la primera carga del catálogo lo había puesto en la otra ciudad, se corrige
+          if (esGye) await pool.query(`DELETE FROM geo_lugares WHERE provincia='PICHINCHA' AND ciudad='Quito' AND sector=$1 AND creado_por='inicial'`, [sct]);
+        }
+      }
+      for (const pv of new Set(info.provs)) {
+        const r = resolver(pv); if (!r || casas.has(r.ciudad)) continue;
+        await ins(a, r.provincia, r.ciudad, '');
+      }
+    }
+    await setConfigApp('asesor_lugares_semilla_v1', new Date().toISOString());
+    console.log('✓ Ciudades y sectores por asesora sembrados');
+  } catch(e) { console.error('sembrarAsesorLugares:', e.message); }
 }
 
 const MIME = { '.html':'text/html','.js':'application/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.ico':'image/x-icon' };
@@ -4601,7 +4683,7 @@ const server = http.createServer(async (req, res) => {
   async function renombrarEnTodaLaApp(viejo, nuevo){
   const TABLAS_NOMBRE = [
     ['visitas','asesora'], ['planificacion','asesora'], ['giras','asesora'],
-    ['casas_abiertas','asesora'], ['asesor_zonas','asesora'], ['asesor_provincias','asesora'],
+    ['casas_abiertas','asesora'], ['asesor_zonas','asesora'], ['asesor_provincias','asesora'], ['asesor_lugares','asesora'],
     ['metas_visitas','asesora'], ['revisiones_lunes','asesora'], ['testers_asesoras','asesora'],
     ['mercately_registros','asesora'], ['contifico_clientes_registros','asesora'],
     ['casa_abierta_registros','asesora'], ['equipo_miembros','usuario_nombre'],
@@ -6022,8 +6104,8 @@ const server = http.createServer(async (req, res) => {
       await cli.query('BEGIN');
       await cli.query('DELETE FROM planificacion WHERE asesora=$1 AND semana=$2',[asesora,semana]);
       for (const fila of limpias) {
-        await cli.query('INSERT INTO planificacion(asesora,semana,dia,sector,cliente,coordinado,visitado_at,primera_compra_at,recompra_at,observaciones) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
-          [asesora,semana,fila.dia||'',fila.sector||'',fila.cliente||'',fila.coordinado||false,fila.visitado_at||null,fila.primera_compra_at||null,fila.recompra_at||null,fila.observaciones||'']);
+        await cli.query('INSERT INTO planificacion(asesora,semana,dia,sector,cliente,coordinado,visitado_at,primera_compra_at,recompra_at,observaciones,ciudad) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+          [asesora,semana,fila.dia||'',fila.sector||'',fila.cliente||'',fila.coordinado||false,fila.visitado_at||null,fila.primera_compra_at||null,fila.recompra_at||null,fila.observaciones||'',fila.ciudad||null]);
       }
       await cli.query('COMMIT');
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:true,filas:limpias.length,duplicados_quitados:quitadas}));
@@ -11784,6 +11866,49 @@ function metricasImportacion(r){
     return;
   }
 
+  // ─── CIUDADES Y SECTORES POR ASESORA (panel Visitas) ─────────────────────────
+  async function puedeEditarLugares(req){
+    const s = req.sesion || {}; if (['admin','jefa_ventas'].includes(s.rol)) return true;
+    return (await modulosDe(s.id)).includes('editar_visitas');
+  }
+  if (urlPath === '/api/asesor-lugares' && req.method === 'GET') {
+    try {
+      const r = await pool.query(`SELECT asesora, provincia, ciudad, sector FROM asesor_lugares ORDER BY asesora, provincia, ciudad, sector`);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, lugares: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/asesor-lugares' && (req.method === 'POST' || req.method === 'DELETE')) {
+    try {
+      if (!(await puedeEditarLugares(req))) { res.writeHead(403,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:'Sin permiso para configurar sectores'})); return; }
+      const b = await bodyJSON(req);
+      const asesora = String(b.asesora||'').trim(), provincia = geoProv(b.provincia), ciudad = geoLimpio(b.ciudad), sector = geoLimpio(b.sector);
+      if (!asesora || !provincia || !ciudad) throw new Error('Datos incompletos');
+      if (req.method === 'DELETE') {
+        if (sector) await pool.query(`DELETE FROM asesor_lugares WHERE asesora=$1 AND provincia=$2 AND ciudad=$3 AND sector=$4`, [asesora, provincia, ciudad, sector]);
+        else if (b.solo_ciudad) await pool.query(`DELETE FROM asesor_lugares WHERE asesora=$1 AND provincia=$2 AND ciudad=$3 AND sector=''`, [asesora, provincia, ciudad]);
+        else await pool.query(`DELETE FROM asesor_lugares WHERE asesora=$1 AND provincia=$2 AND ciudad=$3`, [asesora, provincia, ciudad]);
+        res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true })); return;
+      }
+      // Se usa (o se crea) la forma del catálogo, para no duplicar con otras tildes
+      const quien = (req.sesion && req.sesion.nombre) || '';
+      let c = await geoExistente(provincia, ciudad, '');
+      if (!c) { await pool.query(`INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,'',$3) ON CONFLICT DO NOTHING`, [provincia, ciudad, quien]); c = { ciudad }; }
+      let sc = '';
+      if (sector) {
+        const x = await geoExistente(provincia, c.ciudad, sector);
+        if (x) sc = x.sector; else { await pool.query(`INSERT INTO geo_lugares (provincia, ciudad, sector, creado_por) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [provincia, c.ciudad, sector, quien]); sc = sector; }
+      }
+      await pool.query(`INSERT INTO asesor_lugares (asesora, provincia, ciudad, sector) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [asesora, provincia, c.ciudad, sc]);
+      // La provincia también queda en la cobertura de la asesora (la usan otros paneles)
+      const provTitulo = provincia.charAt(0) + provincia.slice(1).toLowerCase().replace(/(\s)(\S)/g, (m, a, l) => a + l.toUpperCase());
+      try { const ya = await pool.query(`SELECT 1 FROM asesor_provincias WHERE asesora=$1 AND UPPER(unaccent_simple(provincia)) = UPPER(unaccent_simple($2))`, [asesora, provincia]);
+        if (!ya.rows.length) await pool.query(`INSERT INTO asesor_provincias(asesora,provincia) VALUES($1,$2) ON CONFLICT DO NOTHING`, [asesora, provTitulo]); } catch(e) {}
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, lugar: { asesora, provincia, ciudad: c.ciudad, sector: sc } }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   // Etiquetar ciudad y sector de una clienta (solo en la app). Cada asesora solo las
   // suyas; admin y "Mercately: todas", cualquiera. ciudad vacía = quitar etiqueta.
   if (urlPath === '/api/mercately/etiqueta' && req.method === 'POST') {
@@ -11831,20 +11956,27 @@ function metricasImportacion(r){
       const b = await mcyBaseSQL();
       const par = b.params.concat([asesora]); const k = par.length;
       const r = await pool.query(`${b.sql}
-        SELECT nombre, COALESCE(ciudad, ciudad_mcy) AS ciudad, telefono, 'mercately' AS fuente FROM base
+        SELECT nombre, COALESCE(ciudad, ciudad_mcy) AS ciudad, telefono, 'mercately' AS fuente,
+               provincia AS prov_tag, ciudad AS ciudad_tag, sector AS sector_tag FROM base
          WHERE fuente_asesora = 'mercately' AND UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($${k}))
         UNION ALL
         SELECT p.nombre,
           (SELECT mc.ciudad FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
             WHERE t.persona_id = p.id AND COALESCE(mc.ciudad,'') <> '' LIMIT 1) AS ciudad,
-          p.telefonos AS telefono, 'contifico' AS fuente FROM contifico_personas p
+          p.telefonos AS telefono, 'contifico' AS fuente,
+          et.provincia AS prov_tag, et.ciudad AS ciudad_tag, et.sector AS sector_tag
+          FROM contifico_personas p
+          LEFT JOIN LATERAL (SELECT e.provincia, e.ciudad, e.sector FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm
+              JOIN mcy_etiquetas e ON e.cliente_id = mc.id WHERE t.persona_id = p.id AND e.ciudad IS NOT NULL LIMIT 1) et ON true
          WHERE UPPER(unaccent_simple($1::jsonb ->> cat_key(p.categoria))) = UPPER(unaccent_simple($${k}))`, par);
       // Sin repetir nombres (la misma clienta puede venir de los dos lados)
       const vistos = new Map();
       r.rows.forEach(x => {
         const nom = String(x.nombre || '').replace(/\s+/g,' ').trim(); if (!nom || nom === '—') return;
         const clave = nom.toUpperCase();
-        if (!vistos.has(clave)) vistos.set(clave, { nombre: nom, ciudad: x.ciudad || '', fuente: x.fuente });
+        const prev = vistos.get(clave);
+        if (!prev) vistos.set(clave, { nombre: nom, ciudad: x.ciudad || '', fuente: x.fuente, provincia_tag: x.prov_tag || '', ciudad_tag: x.ciudad_tag || '', sector_tag: x.sector_tag || '' });
+        else if (!prev.ciudad_tag && x.ciudad_tag) Object.assign(prev, { provincia_tag: x.prov_tag || '', ciudad_tag: x.ciudad_tag, sector_tag: x.sector_tag || '' });
       });
       const clientes = [...vistos.values()].sort((a,b2) => a.nombre.localeCompare(b2.nombre, 'es'));
       res.writeHead(200,{'Content-Type':'application/json'});
