@@ -6835,7 +6835,8 @@ async function resincronizarPedidosWeb(btn){
     btn.innerHTML = orig;
     btn.disabled = false;
     if(data.ok){
-      alert(`Listo: ${data.procesados} pedidos reprocesados, ${data.errores} errores.`);
+      const w = data.woo || {};
+      alert(`Listo.\n\nWooCommerce (API): ${w.ok ? (w.nuevos||0) + ' pedido(s) nuevo(s) de ' + (w.revisados||0) + ' revisados' : 'error — ' + (w.error||'sin respuesta')}\nCorreo: ${data.procesados||0} reprocesados, ${data.errores||0} errores.`);
       await renderControlContenido();
     } else {
       alert('Error: ' + (data.error||'desconocido'));

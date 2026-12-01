@@ -1898,6 +1898,78 @@ async function completarPedidosDesdeWoo(limite = 25){
     return { ok:true, revisados: r.rows.length, actualizados };
   } catch(e) { console.error('Error completando pedidos desde Woo:', e.message); return { ok:false, error:e.message }; }
 }
+// ─── PEDIDOS DIRECTO DESDE LA API DE WOOCOMMERCE ─────────────────────────────
+// No depende del correo: cada minuto se piden a WooCommerce los pedidos de las últimas
+// 48 horas y los que no estén en la app se agregan (con push de "Nuevo pedido"). Los que
+// ya están no se tocan (ni facturado ni prefactura). El correo sigue funcionando como
+// respaldo; los dos usan el número de pedido, así que nunca se duplica.
+let WOO_PEDIDOS_ESTADO = { ultimo: null, ok: null, nuevos: 0, revisados: 0, error: null };
+const WOO_ESTADOS_IGNORADOS = new Set(['pending','failed','cancelled','refunded','checkout-draft','trash','draft']);
+async function sincronizarPedidosDesdeWoo(horas = 48){
+  const WOO_URL0 = (process.env.WOO_URL || '').trim();
+  const mU = WOO_URL0.match(/https?:\/\/[^\s"']+/);
+  const WOO_URL = (mU ? mU[0] : WOO_URL0).replace(/\/+$/, '');
+  const CK = process.env.WOO_CK || process.env.WC_CONSUMER_KEY || '';
+  const CS = process.env.WOO_CS || process.env.WC_CONSUMER_SECRET || '';
+  if (!WOO_URL || !CK || !CS) { WOO_PEDIDOS_ESTADO = { ...WOO_PEDIDOS_ESTADO, ultimo: new Date().toISOString(), ok:false, error:'Faltan credenciales de WooCommerce' }; return WOO_PEDIDOS_ESTADO; }
+  try {
+    const desde = new Date(Date.now() - horas * 3600 * 1000).toISOString().substring(0, 19);
+    const ordenes = [];
+    for (let pag = 1; pag <= 5; pag++) {
+      const url = `${WOO_URL}/wp-json/wc/v3/orders?after=${encodeURIComponent(desde)}&per_page=50&page=${pag}&orderby=date&order=desc&consumer_key=${encodeURIComponent(CK)}&consumer_secret=${encodeURIComponent(CS)}`;
+      const r = await fetch(url, { headers: { 'Accept':'application/json' } });
+      if (!r.ok) throw new Error('WooCommerce respondió HTTP ' + r.status);
+      const lista = await r.json();
+      if (!Array.isArray(lista)) throw new Error('Respuesta inesperada de WooCommerce');
+      ordenes.push(...lista);
+      if (lista.length < 50) break;
+    }
+    let nuevos = 0;
+    for (const o of ordenes) {
+      if (!o || WOO_ESTADOS_IGNORADOS.has(String(o.status || ''))) continue;
+      const num = String(o.number || o.id || '').trim(); if (!num) continue;
+      const ya = await pool.query('SELECT 1 FROM pedidos_web WHERE numero_pedido=$1', [num]);
+      if (ya.rows.length) continue;
+      const b = o.billing || {}, sh = o.shipping || {};
+      const cliente = [b.first_name, b.last_name].filter(Boolean).join(' ').trim() || String(b.company || '').trim() || '—';
+      const prods = (o.line_items || []).map(it => {
+        const cant = parseFloat(it.quantity || 0);
+        const tot = Math.round((parseFloat(it.total || 0) + parseFloat(it.total_tax || 0)) * 100) / 100;
+        return { sku: it.sku || '', nombre: it.name || '', cantidad: cant, total: tot, precio: cant ? Math.round(tot / cant * 100) / 100 : tot };
+      });
+      const subtotal = (o.line_items || []).reduce((a, it) => a + parseFloat(it.subtotal || 0), 0);
+      const fecha = String(o.date_created || o.date_paid || '').substring(0, 10) || new Date().toISOString().substring(0, 10);
+      let tel = String(b.phone || '').replace(/\D/g,'');
+      if (/^593\d{9}$/.test(tel)) tel = '0' + tel.substring(3);      // +593 98… → 098… (como en el correo)
+      tel = tel.substring(0, 20);
+      const dir = [sh.address_1 || b.address_1, sh.address_2 || b.address_2].filter(Boolean).join(' · ').substring(0, 390);
+      const ins = await pool.query(
+        `INSERT INTO pedidos_web (numero_pedido, fecha, cliente_nombre, cedula_ruc, telefono, subtotal, total, productos, email_uid,
+           email, direccion, ciudad, provincia_env, nota_cliente, metodo_pago)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'woo-api',$9,$10,$11,$12,$13,$14)
+         ON CONFLICT (numero_pedido) DO NOTHING RETURNING id`,
+        [num, fecha, cliente.substring(0, 490), cedulaDesdeOrdenWoo(o) || null, tel || null,
+         Math.round(subtotal * 100) / 100, parseFloat(o.total || 0), JSON.stringify(prods),
+         String(b.email || '').substring(0, 190) || null, dir || null, String(sh.city || b.city || '').substring(0, 140) || null,
+         String(sh.state || b.state || '').substring(0, 140) || null, String(o.customer_note || '').substring(0, 900) || null,
+         String(o.payment_method_title || o.payment_method || '').substring(0, 115) || null]);
+      if (ins.rows.length) {
+        nuevos++;
+        console.log(`🛒 Nuevo pedido #${num} desde la API de WooCommerce — enviando push`);
+        enviarPushATodos({ title: 'Nuevo pedido', body: `${cliente.substring(0, 90)}\n$${parseFloat(o.total || 0).toFixed(2)}`, tag: `pedido-${num}`, url: '/' }).catch(() => {});
+      }
+    }
+    WOO_PEDIDOS_ESTADO = { ultimo: new Date().toISOString(), ok: true, nuevos, revisados: ordenes.length, error: null };
+    if (nuevos) console.log(`✓ Pedidos desde WooCommerce: ${nuevos} nuevo(s) de ${ordenes.length} revisados`);
+  } catch(e) {
+    WOO_PEDIDOS_ESTADO = { ...WOO_PEDIDOS_ESTADO, ultimo: new Date().toISOString(), ok: false, error: e.message };
+    console.error('Pedidos desde WooCommerce:', e.message);
+  }
+  return WOO_PEDIDOS_ESTADO;
+}
+setTimeout(() => sincronizarPedidosDesdeWoo().catch(e => console.error(e)), 20 * 1000);
+setInterval(() => sincronizarPedidosDesdeWoo().catch(e => console.error(e)), 60 * 1000);
+
 setTimeout(() => completarPedidosDesdeWoo(20).catch(e=>console.error(e)), 60 * 1000);
 setInterval(() => completarPedidosDesdeWoo(20).catch(e=>console.error(e)), 60 * 1000);
 
@@ -5533,8 +5605,10 @@ const server = http.createServer(async (req, res) => {
   // GET /api/pedidos-web/sync → fuerza una sincronización manual con la casilla de correo
   if (urlPath === '/api/pedidos-web/sync' && req.method === 'GET') {
     try {
+      // Primero la API de WooCommerce (no depende del correo); después el correo, de respaldo
+      const woo = await sincronizarPedidosDesdeWoo();
       const resultado = await sincronizarPedidosWeb();
-      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(resultado));
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ...resultado, ok: !!(resultado.ok || woo.ok), woo }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({error:e.message})); }
     return;
   }
@@ -5927,8 +6001,12 @@ const server = http.createServer(async (req, res) => {
   // o para corregir datos tras un ajuste al parser.
   if (urlPath === '/api/pedidos-web/resync-todos' && req.method === 'GET') {
     try {
+      // Pedidos de los últimos 3 días directo de WooCommerce + correos (respaldo)
+      const woo = await sincronizarPedidosDesdeWoo(72);
       const resultado = await sincronizarPedidosWeb({ incluirLeidos: true });
-      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(resultado));
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ...resultado, ok: !!(resultado.ok || woo.ok), procesados: resultado.procesados || 0, errores: resultado.errores || 0, woo,
+        error: resultado.ok ? null : (woo.ok ? null : resultado.error) }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({error:e.message})); }
     return;
   }
