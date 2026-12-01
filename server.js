@@ -1839,6 +1839,38 @@ function cedulaDesdeOrdenWoo(orden){
   return '';
 }
 
+// Datos del cobro (Nuvei/Paymentez u otra pasarela): el transaction_id del pedido, los
+// campos ocultos que deja el plugin de pago y las notas del pedido que hablan del cobro
+// ("Transacción aprobada… código de autorización…"). Para transferencias no se piden
+// notas (no hay pasarela).
+const RX_PAGO_META = /nuvei|paymentez|transac|transaction|authori|autoriz|auth_code|approval|aprob|card|tarjeta|bin|last4|lote|batch|reference|referencia|ltid|tid|voucher|installment|cuota|bank|banco|status_detail|payment_id|order_id_gw/i;
+async function pagoInfoDeOrdenWoo(o, base){
+  const info = { transaction_id: String(o.transaction_id || '').trim(), pasarela: String(o.payment_method_title || o.payment_method || '').trim(),
+                 fecha_pago: o.date_paid || null, campos: [], notas: [] };
+  (o.meta_data || []).forEach(m => {
+    const k = String(m && m.key || ''); let v = m && m.value;
+    if (!k || !RX_PAGO_META.test(k) || v == null || v === '') return;
+    if (typeof v === 'object') v = JSON.stringify(v);
+    v = String(v); if (v.length > 300) v = v.substring(0, 300) + '…';
+    info.campos.push({ k: k.replace(/^_+/, ''), v });
+  });
+  const esTransfer = /transfer|bacs|deposit|banco|bank/i.test(info.pasarela) && !/tarjeta|card|nuvei|paymentez/i.test(info.pasarela);
+  if (!esTransfer && base) {
+    try {
+      const r = await fetch(`${base.url}/wp-json/wc/v3/orders/${encodeURIComponent(o.id)}/notes?consumer_key=${encodeURIComponent(base.ck)}&consumer_secret=${encodeURIComponent(base.cs)}`, { headers:{ 'Accept':'application/json' } });
+      if (r.ok) {
+        const notas = await r.json();
+        (Array.isArray(notas) ? notas : []).forEach(n => {
+          const t = String(n.note || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (t && /nuvei|paymentez|transac|autoriz|authori|aprob|approv|tarjeta|card|c[oó]digo|code|referen|pago|payment/i.test(t) && !/correo|email/i.test(t))
+            info.notas.push({ fecha: n.date_created || null, texto: t.substring(0, 500) });
+        });
+      }
+    } catch(e) {}
+  }
+  return (info.transaction_id || info.campos.length || info.notas.length) ? info : null;
+}
+
 async function completarPedidosDesdeWoo(limite = 25){
   const WOO_URL0 = (process.env.WOO_URL || '').trim();
   const mU = WOO_URL0.match(/https?:\/\/[^\s"']+/);
@@ -1852,8 +1884,10 @@ async function completarPedidosDesdeWoo(limite = 25){
       `SELECT numero_pedido FROM pedidos_web
        WHERE ((cedula_ruc IS NULL OR LENGTH(REGEXP_REPLACE(cedula_ruc,'\\D','','g')) NOT IN (10,13))
               OR direccion IS NULL OR direccion = ''
-              OR metodo_pago IS NULL OR metodo_pago = '')
-         AND fecha >= CURRENT_DATE ORDER BY id DESC LIMIT $1`, [limite]);
+              OR metodo_pago IS NULL OR metodo_pago = ''
+              OR ((pago_info IS NULL OR (pago_info LIKE '%"vacio":true%' AND created_at > NOW() - INTERVAL '2 hours'))
+                  AND COALESCE(metodo_pago,'') !~* '(transfer|bacs|dep[oó]sito)'))
+         AND fecha >= CURRENT_DATE - 1 ORDER BY id DESC LIMIT $1`, [limite]);
     let actualizados = 0;
     for (const row of r.rows) {
       const num = row.numero_pedido;
@@ -1879,6 +1913,10 @@ async function completarPedidosDesdeWoo(limite = 25){
         // ("Tarjeta de crédito/débito", "Transferencia bancaria"); payment_method es el
         // código interno de la pasarela y sirve de respaldo.
         const pago = String(orden.payment_method_title || orden.payment_method || '').substring(0,115);
+        const pInfo = await pagoInfoDeOrdenWoo(orden, { url: WOO_URL, ck: CK, cs: CS });
+        // Sin datos todavía: se marca "vacío" y se vuelve a mirar durante 2 horas (la
+        // pasarela a veces escribe la nota del cobro unos minutos después)
+        await pool.query('UPDATE pedidos_web SET pago_info=$2 WHERE numero_pedido=$1', [num, JSON.stringify(pInfo || { vacio:true })]);
         await pool.query(
           `UPDATE pedidos_web SET cedula_ruc   = COALESCE(NULLIF($1,''), cedula_ruc),
                                   telefono     = COALESCE(NULLIF($2,''), telefono),
@@ -1928,8 +1966,19 @@ async function sincronizarPedidosDesdeWoo(horas = 48){
     for (const o of ordenes) {
       if (!o || WOO_ESTADOS_IGNORADOS.has(String(o.status || ''))) continue;
       const num = String(o.number || o.id || '').trim(); if (!num) continue;
-      const ya = await pool.query('SELECT 1 FROM pedidos_web WHERE numero_pedido=$1', [num]);
-      if (ya.rows.length) continue;
+      // Día del pedido = cuando se PAGÓ (es cuando WooCommerce manda el correo "Nuevo
+      // pedido"); si aún no tiene fecha de pago, cuando se creó.
+      const fecha = String(o.date_paid || o.date_created || '').substring(0, 10) || new Date().toISOString().substring(0, 10);
+      const ya = await pool.query('SELECT fecha, email_uid, facturado, prefactura_doc FROM pedidos_web WHERE numero_pedido=$1', [num]);
+      if (ya.rows.length) {
+        // Si lo trajo esta misma sincronización con la fecha de creación y todavía no se
+        // ha tocado (sin prefactura ni factura), se pasa al día en que se pagó
+        const x = ya.rows[0];
+        const f0 = x.fecha instanceof Date ? `${x.fecha.getFullYear()}-${String(x.fecha.getMonth()+1).padStart(2,'0')}-${String(x.fecha.getDate()).padStart(2,'0')}` : String(x.fecha || '').substring(0, 10);
+        if (x.email_uid === 'woo-api' && !x.facturado && !x.prefactura_doc && f0 !== fecha)
+          await pool.query('UPDATE pedidos_web SET fecha=$2 WHERE numero_pedido=$1', [num, fecha]);
+        continue;
+      }
       const b = o.billing || {}, sh = o.shipping || {};
       const cliente = [b.first_name, b.last_name].filter(Boolean).join(' ').trim() || String(b.company || '').trim() || '—';
       const prods = (o.line_items || []).map(it => {
@@ -1938,7 +1987,6 @@ async function sincronizarPedidosDesdeWoo(horas = 48){
         return { sku: it.sku || '', nombre: it.name || '', cantidad: cant, total: tot, precio: cant ? Math.round(tot / cant * 100) / 100 : tot };
       });
       const subtotal = (o.line_items || []).reduce((a, it) => a + parseFloat(it.subtotal || 0), 0);
-      const fecha = String(o.date_created || o.date_paid || '').substring(0, 10) || new Date().toISOString().substring(0, 10);
       let tel = String(b.phone || '').replace(/\D/g,'');
       if (/^593\d{9}$/.test(tel)) tel = '0' + tel.substring(3);      // +593 98… → 098… (como en el correo)
       tel = tel.substring(0, 20);
@@ -1955,6 +2003,8 @@ async function sincronizarPedidosDesdeWoo(horas = 48){
          String(o.payment_method_title || o.payment_method || '').substring(0, 115) || null]);
       if (ins.rows.length) {
         nuevos++;
+        try { const pInfo = await pagoInfoDeOrdenWoo(o, { url: WOO_URL, ck: CK, cs: CS });
+          if (pInfo) await pool.query('UPDATE pedidos_web SET pago_info=$2 WHERE numero_pedido=$1', [num, JSON.stringify(pInfo)]); } catch(e) {}
         console.log(`🛒 Nuevo pedido #${num} desde la API de WooCommerce — enviando push`);
         enviarPushATodos({ title: 'Nuevo pedido', body: `${cliente.substring(0, 90)}\n$${parseFloat(o.total || 0).toFixed(2)}`, tag: `pedido-${num}`, url: '/' }).catch(() => {});
       }
@@ -3816,6 +3866,9 @@ async function initDB() {
       -- Cómo pagó la clienta (tarjeta, transferencia…). Se guarda el texto tal cual lo
       -- da WooCommerce y la app lo traduce a una etiqueta corta al mostrarlo.
       ALTER TABLE pedidos_web ADD COLUMN IF NOT EXISTS metodo_pago VARCHAR(120);
+      -- Datos del cobro con tarjeta (Nuvei u otra pasarela): código de transacción,
+      -- autorización, tarjeta… tal como los deja WooCommerce
+      ALTER TABLE pedidos_web ADD COLUMN IF NOT EXISTS pago_info TEXT;
       CREATE TABLE IF NOT EXISTS metas_visitas (
         id SERIAL PRIMARY KEY,
         asesora VARCHAR(255) NOT NULL UNIQUE,

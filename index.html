@@ -6250,6 +6250,31 @@ function clientePorCedula(ced){
 // ("Tarjeta de crédito/débito", "Transferencia bancaria directa", "Payphone"…), así que
 // aquí se traduce a una etiqueta corta. Lo que no se reconozca se muestra tal cual, para
 // no esconder una pasarela nueva: mejor un texto raro que un pedido sin dato.
+// ── Datos del cobro con tarjeta (Nuvei…) que trae la API de WooCommerce ──
+function _pagoInfo(p){ try{ const x = JSON.parse(p.pago_info || 'null'); return (x && !x.vacio) ? x : null; }catch(e){ return null; } }
+function chipTransaccion(p){
+  const x = _pagoInfo(p); if(!x || !x.transaction_id) return '';
+  const id = String(x.transaction_id);
+  return '<span onclick="event.stopPropagation();copiarDatoPedido(this,'+JSON.stringify(id).replace(/"/g,'&quot;')+')" title="Código de transacción — clic para copiar" style="font-weight:700;border-radius:8px;padding:2px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px;color:#6d28d9;background:#faf5ff;border:1px solid #e9d5ff;cursor:pointer"><i class="ti ti-receipt" style="font-size:10px"></i>Trans. '+id.replace(/</g,'&lt;')+'</span>';
+}
+function bloquePagoPedido(p){
+  const x = _pagoInfo(p); if(!x) return '';
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const filas = [];
+  if(x.transaction_id) filas.push(['Código de transacción', x.transaction_id]);
+  (x.campos||[]).forEach(c => { if(String(c.v) !== String(x.transaction_id)) filas.push([c.k.replace(/_/g,' '), c.v]); });
+  const notas = (x.notas||[]).map(n => '<div style="font-size:11px;padding:6px 9px;background:white;border:1px solid var(--border);border-radius:7px;margin-top:5px">'
+    + (n.fecha ? '<span style="color:var(--muted);font-size:10px">'+e(new Date(n.fecha).toLocaleString('es-EC',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}))+' · </span>' : '') + e(n.texto) + '</div>').join('');
+  return '<div style="border-bottom:0.5px solid var(--border);background:#faf5ff;padding:10px 16px">'
+    + '<div style="font-size:10px;font-weight:600;color:#6d28d9;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px"><i class="ti ti-credit-card" style="margin-right:5px"></i>Datos del pago'+(x.pasarela?' · '+e(x.pasarela):'')+'</div>'
+    + (filas.length ? '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px">' + filas.map(f =>
+        '<div style="display:flex;align-items:center;gap:8px;background:white;border:1px solid #e9d5ff;border-radius:8px;padding:6px 10px">'
+        + '<div style="flex:1;min-width:0"><div style="font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px">'+e(f[0])+'</div>'
+        + '<div style="font-size:12px;font-weight:600;word-break:break-all">'+e(f[1])+'</div></div>'
+        + '<button onclick="event.stopPropagation();copiarDatoPedido(this,'+JSON.stringify(String(f[1])).replace(/"/g,'&quot;')+')" title="Copiar" style="width:26px;height:26px;border:1px solid var(--border);background:white;border-radius:6px;cursor:pointer;flex-shrink:0;color:var(--muted)"><i class="ti ti-copy" style="font-size:12px"></i></button></div>').join('') + '</div>' : '')
+    + notas + '</div>';
+}
+
 function chipMetodoPago(metodo){
   const m = String(metodo||'').trim();
   if(!m) return '';
@@ -6936,6 +6961,7 @@ async function renderPedidosWeb(fechaSel){
           })()
         + chipCreditoSugerido(p.cedula_ruc)
         + chipMetodoPago(p.metodo_pago)
+        + chipTransaccion(p)
         + '</div></div>'
         + '<div style="font-size:15px;font-weight:700;color:var(--brown);flex-shrink:0;min-width:80px;text-align:right">$'+parseFloat(p.total||0).toFixed(2)+'</div>'
         + (function(){
@@ -6967,7 +6993,7 @@ async function renderPedidosWeb(fechaSel){
             // Los datos del cliente van plegados: al abrir un pedido lo que interesa ver
             // primero es el detalle de productos, no la ficha de contacto.
             const datosId = 'dat-'+String(p.numero_pedido).replace(/[^A-Za-z0-9]/g,'');
-            return '<div style="border-bottom:0.5px solid var(--border);background:#faf9f8">'
+            return bloquePagoPedido(p) + '<div style="border-bottom:0.5px solid var(--border);background:#faf9f8">'
               + '<div onclick="event.stopPropagation();toggleDatosCliente(\''+datosId+'\')" style="display:flex;align-items:center;gap:7px;padding:10px 16px;cursor:pointer;user-select:none">'
               +   '<i class="ti ti-chevron-right" id="chv-'+datosId+'" style="font-size:13px;color:var(--muted);transition:transform 0.2s"></i>'
               +   '<span style="font-size:10px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Datos del cliente</span>'
