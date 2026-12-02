@@ -12341,6 +12341,36 @@ function metricasImportacion(r){
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
+  // Mapa (Visitas → Mapas): pines ubicados de una provincia con su clienta, el sector de
+  // la clienta (etiqueta de la Base de Datos) y la asesora a la que está asignado ese
+  // sector (Ciudades y sectores).
+  if (urlPath === '/api/mapa/pines' && req.method === 'GET') {
+    try {
+      const provincia = geoProv(urlObj.searchParams.get('provincia') || 'PICHINCHA');
+      if (!provincia) throw new Error('Provincia no válida');
+      const b = await mcyBaseSQL();
+      const r = await pool.query(`${b.sql}
+        SELECT p.id, p.titulo, p.nota, p.lat, p.lng, p.marca, p.lista, p.cliente_id, p.cliente_nombre, p.match_tipo,
+               base.asesora AS asesora_clienta, base.ciudad AS ciudad, base.sector AS sector
+          FROM mapa_pines p LEFT JOIN base ON base.id = p.cliente_id
+         WHERE p.provincia = $3 AND p.lat IS NOT NULL`, b.params.concat([provincia]));
+      const lug = await pool.query(`SELECT asesora, ciudad, sector FROM asesor_lugares WHERE provincia = $1`, [provincia]);
+      const porSector = {};
+      lug.rows.forEach(l => { if (!l.sector) return; const k = l.ciudad + '|' + l.sector; (porSector[k] = porSector[k] || []).push(l.asesora); });
+      const pines = r.rows.map(x => ({ ...x, asesora_sector: x.sector ? (porSector[x.ciudad + '|' + x.sector] || []) : [] }));
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, provincia, pines, sectores_asignados: porSector }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Provincias que tienen pines ubicados (para el selector del mapa)
+  if (urlPath === '/api/mapa/provincias' && req.method === 'GET') {
+    try {
+      const r = await pool.query(`SELECT provincia, COUNT(*)::int n FROM mapa_pines WHERE lat IS NOT NULL AND provincia IS NOT NULL GROUP BY 1 ORDER BY 2 DESC`);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, provincias: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
   if (urlPath === '/api/pines/excel' && req.method === 'GET') {
     if (bloquearSiNoAdmin(req, res)) return;
     try {

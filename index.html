@@ -324,6 +324,7 @@
     <div id="nav-visitas-subs" style="max-height:0;overflow:hidden;transition:max-height 0.25s ease">
       <div class="nav-sub-item" id="navsub-visitas-plan" onclick="navGoVisitas('planificacion')"><i class="ti ti-calendar" style="font-size:13px"></i>Planificación</div>
       <div class="nav-sub-item" id="navsub-visitas-real" onclick="navGoVisitas('realizadas')"><i class="ti ti-map-2" style="font-size:13px"></i>Ciudades y sectores</div>
+      <div class="nav-sub-item" id="navsub-visitas-mapas" onclick="navGoVisitas('mapas')"><i class="ti ti-map" style="font-size:13px"></i>Mapas</div>
       <div class="nav-sub-item" id="navsub-visitas-viaticos" onclick="navGoVisitas('viaticos')"><i class="ti ti-cash" style="font-size:13px"></i>Viáticos</div>
     </div>
 
@@ -730,9 +731,9 @@ function navSetDocTab(tab){
 function navGoVisitas(tab){
   closeSidebar();
   window._visitaTab = tab;
-  document.getElementById('mobile-mod-title').textContent = tab==='planificacion'?'Plan. Visitas':tab==='viaticos'?'Viáticos':tab==='asignacion'?'Asignación':'Ciudades y sectores';
+  document.getElementById('mobile-mod-title').textContent = tab==='planificacion'?'Plan. Visitas':tab==='viaticos'?'Viáticos':tab==='asignacion'?'Asignación':tab==='mapas'?'Mapas':'Ciudades y sectores';
   document.querySelectorAll('.nav-sub-item').forEach(s=>s.classList.remove('active'));
-  document.getElementById(tab==='planificacion'?'navsub-visitas-plan':tab==='viaticos'?'navsub-visitas-viaticos':tab==='asignacion'?'navsub-visitas-asignacion':'navsub-visitas-real')?.classList.add('active');
+  document.getElementById(tab==='planificacion'?'navsub-visitas-plan':tab==='viaticos'?'navsub-visitas-viaticos':tab==='asignacion'?'navsub-visitas-asignacion':tab==='mapas'?'navsub-visitas-mapas':'navsub-visitas-real')?.classList.add('active');
   if(modActual !== 'visitas') setMod('visitas');
   else renderModVisitas();
 }
@@ -3989,7 +3990,88 @@ function renderModVisitas(){
   if(tab==='realizadas') renderVisitasRealizadas();
   else if(tab==='viaticos') renderViaticosTarifas();
   else if(tab==='asignacion') renderAsignacionGiras();
+  else if(tab==='mapas') renderMapas();
   else renderPlanificacion();
+}
+
+// ─── MAPAS: pines de clientas por provincia, coloreados por asesora ─────────────
+// Color por la asesora a la que está asignado el SECTOR de la clienta (Ciudades y
+// sectores) o, si se escoge, por la asesora de la clienta. Las zonas de cada sector se
+// dibujan como el contorno de sus clientas.
+const MAPA_PALETA = ['#2563eb','#dc2626','#16a34a','#9333ea','#ea580c','#0891b2','#db2777','#ca8a04','#4f46e5','#059669','#b45309','#7c3aed'];
+function _hull(pts){
+  const p = pts.slice().sort((a,b) => a[0]-b[0] || a[1]-b[1]); if(p.length < 3) return p;
+  const cr = (o,a,b) => (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0]);
+  const lo = []; for(const x of p){ while(lo.length >= 2 && cr(lo[lo.length-2], lo[lo.length-1], x) <= 0) lo.pop(); lo.push(x); }
+  const up = []; for(const x of p.slice().reverse()){ while(up.length >= 2 && cr(up[up.length-2], up[up.length-1], x) <= 0) up.pop(); up.push(x); }
+  return lo.slice(0,-1).concat(up.slice(0,-1));
+}
+async function renderMapas(){
+  const cont = document.getElementById('visitas-content'); if(!cont) return;
+  cont.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i></div>';
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  try{
+    if(!document.querySelector('link[href*="leaflet"]')){ const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l); }
+    await _cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js');
+  }catch(err){ cont.innerHTML = '<div class="card" style="color:#dc2626">No se pudo cargar el mapa: '+e(err.message)+'</div>'; return; }
+  let provs = [];
+  try{ const r = await fetch('/api/mapa/provincias'); const d = await r.json(); if(d.ok) provs = d.provincias; }catch(err){}
+  if(!provs.length){ cont.innerHTML = '<div class="card" style="font-size:13px;color:var(--muted)">Todavía no hay pines ubicados. Súbelos en Clientes → Base de Datos → "Pines de Google Maps".</div>'; return; }
+  const prov = (window._mapaProv && provs.some(p => p.provincia === window._mapaProv)) ? window._mapaProv : provs[0].provincia;
+  window._mapaProv = prov;
+  const modo = window._mapaModo || 'sector';
+  let d = null;
+  try{ const r = await fetch('/api/mapa/pines?provincia=' + encodeURIComponent(prov)); d = await r.json(); if(!d.ok) throw new Error(d.error||'error'); }
+  catch(err){ cont.innerHTML = '<div class="card" style="color:#dc2626">'+e(err.message)+'</div>'; return; }
+  const corto = n => String(n||'').split(',')[0].trim();
+  const asesoraDe = p => modo === 'sector' ? (p.asesora_sector && p.asesora_sector.length ? corto(p.asesora_sector[0]) : '') : (p.asesora_clienta && p.asesora_clienta !== 'Sin asesora' ? corto(p.asesora_clienta) : '');
+  const nombres = [...new Set(d.pines.map(asesoraDe).filter(Boolean))].sort();
+  const color = n => n ? MAPA_PALETA[nombres.indexOf(n) % MAPA_PALETA.length] : '#9ca3af';
+  const cuenta = {}; d.pines.forEach(p => { const a = asesoraDe(p) || '—'; cuenta[a] = (cuenta[a]||0) + 1; });
+  const conSector = d.pines.filter(p => p.sector).length, conClienta = d.pines.filter(p => p.cliente_id).length;
+  cont.innerHTML = `
+    <div class="card" style="padding:12px 14px;margin-bottom:10px">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <select onchange="window._mapaProv=this.value;renderMapas()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-weight:600">
+          ${provs.map(p => `<option value="${e(p.provincia)}" ${p.provincia===prov?'selected':''}>${e(p.provincia)} (${p.n})</option>`).join('')}</select>
+        <select onchange="window._mapaModo=this.value;renderMapas()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+          <option value="sector" ${modo==='sector'?'selected':''}>Color: asesora del sector</option>
+          <option value="clienta" ${modo==='clienta'?'selected':''}>Color: asesora de la clienta</option></select>
+        <label style="font-size:12px;display:flex;align-items:center;gap:5px"><input type="checkbox" ${window._mapaZonas!==false?'checked':''} onchange="window._mapaZonas=this.checked;renderMapas()" style="accent-color:#A0684A"> Zonas de sector</label>
+        <span style="font-size:11px;color:var(--muted);margin-left:auto">${d.pines.length} pines · ${conClienta} con clienta · ${conSector} con sector</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+        ${Object.entries(cuenta).sort((a,b) => b[1]-a[1]).map(([n,c]) => `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;border:1px solid var(--border);background:white"><span style="width:10px;height:10px;border-radius:50%;background:${n==='—'?'#9ca3af':color(n)}"></span>${n==='—'?(modo==='sector'?'Sector sin asesora / sin sector':'Sin asesora'):e(n)} <b>${c}</b></span>`).join('')}
+      </div>
+    </div>
+    <div id="mapa-div" style="height:calc(100vh - 250px);min-height:420px;border-radius:12px;overflow:hidden;border:1px solid var(--border)"></div>`;
+  if(window._mapaObj){ try{ window._mapaObj.remove(); }catch(x){} }
+  const map = L.map('mapa-div'); window._mapaObj = map;
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  // Zonas: contorno de las clientas de cada sector (3 o más), del color de su asesora
+  if(window._mapaZonas !== false){
+    const grupos = {};
+    d.pines.forEach(p => { if(p.sector) (grupos[p.ciudad+'|'+p.sector] = grupos[p.ciudad+'|'+p.sector] || []).push(p); });
+    Object.entries(grupos).forEach(([k, l]) => {
+      const col = color(asesoraDe(l[0]));
+      const h = _hull(l.map(p => [p.lat, p.lng]));
+      if(h.length >= 3) L.polygon(h, { color: col, weight: 1.5, fillColor: col, fillOpacity: 0.12 }).addTo(map)
+        .bindTooltip(`<b>${e(k.split('|')[1])}</b> · ${l.length}${asesoraDe(l[0]) ? ' · ' + e(asesoraDe(l[0])) : ''}`, { sticky: true });
+    });
+  }
+  const bounds = [];
+  d.pines.forEach(p => {
+    const a = asesoraDe(p), col = color(a);
+    bounds.push([p.lat, p.lng]);
+    L.circleMarker([p.lat, p.lng], { radius: p.cliente_id ? 6 : 4, color: '#fff', weight: 1, fillColor: col, fillOpacity: p.cliente_id ? 0.95 : 0.6 }).addTo(map)
+      .bindPopup(`<div style="font-size:12px;line-height:1.45;min-width:180px"><b>${e(p.titulo)}</b>${p.marca?' <span style="color:#7c3aed;font-size:10px;font-weight:700">'+e(p.marca)+'</span>':''}
+        ${p.cliente_nombre ? `<br>Clienta: <b>${e(p.cliente_nombre)}</b>` : '<br><span style="color:#9ca3af">Sin clienta emparejada</span>'}
+        ${p.asesora_clienta ? `<br>Asesora de la clienta: ${e(corto(p.asesora_clienta))}` : ''}
+        ${p.sector ? `<br>Sector: <b>${e(p.sector)}</b>${p.asesora_sector && p.asesora_sector.length ? ' → ' + e(p.asesora_sector.map(corto).join(', ')) : ' <span style="color:#b45309">(sin asesora asignada)</span>'}` : '<br><span style="color:#9ca3af">Sin sector</span>'}
+        ${p.nota ? `<br><span style="color:#6b7280;white-space:pre-line">${e(p.nota).substring(0,150)}</span>` : ''}
+        <br><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank">Abrir en Google Maps</a></div>`);
+  });
+  if(bounds.length) map.fitBounds(bounds, { padding: [20, 20] });
 }
 
 // ─── ASIGNACIÓN DE PROVINCIAS (GIRAS): columna por asesora, editable admin/jefa ──
