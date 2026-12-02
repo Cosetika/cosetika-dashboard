@@ -1941,6 +1941,7 @@ async function completarPedidosDesdeWoo(limite = 25){
 // 48 horas y los que no estén en la app se agregan (con push de "Nuevo pedido"). Los que
 // ya están no se tocan (ni facturado ni prefactura). El correo sigue funcionando como
 // respaldo; los dos usan el número de pedido, así que nunca se duplica.
+let PINES_JOB = { enCurso:false, total:0, hechos:0, ok:0, fallos:0, error:null };
 let WOO_PEDIDOS_ESTADO = { ultimo: null, ok: null, nuevos: 0, revisados: 0, error: null };
 const WOO_ESTADOS_IGNORADOS = new Set(['pending','failed','cancelled','refunded','checkout-draft','trash','draft']);
 async function sincronizarPedidosDesdeWoo(horas = 48){
@@ -4328,6 +4329,14 @@ async function initDB() {
         actualizado_por VARCHAR(120), actualizado_at TIMESTAMP DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_mcyet_ciudad ON mcy_etiquetas(ciudad);
+      -- Pines importados de las listas de Google Maps (Takeout) y su clienta
+      CREATE TABLE IF NOT EXISTS mapa_pines (
+        id SERIAL PRIMARY KEY, lista VARCHAR(120), provincia VARCHAR(60), marca VARCHAR(40),
+        titulo VARCHAR(300), nota TEXT, url TEXT, clave VARCHAR(400) UNIQUE,
+        lat DOUBLE PRECISION, lng DOUBLE PRECISION, geo_estado VARCHAR(20), geo_nombre VARCHAR(300), geo_direccion VARCHAR(400),
+        cliente_id VARCHAR(60), cliente_nombre VARCHAR(300), match_tipo VARCHAR(20), match_score REAL, candidatos TEXT,
+        creado_at TIMESTAMP DEFAULT NOW(), actualizado_at TIMESTAMP DEFAULT NOW()
+      );
       -- Clientas creadas en Mercately desde la app (registro de quién y cuándo)
       CREATE TABLE IF NOT EXISTS mercately_creados (
         id SERIAL PRIMARY KEY, cliente_id VARCHAR(40), nombre VARCHAR(300), telefono VARCHAR(40),
@@ -12119,6 +12128,230 @@ function metricasImportacion(r){
       }
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientas: afectadas.rowCount || 0 }));
     } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // ─── PINES DE GOOGLE MAPS (listas exportadas con Takeout) ────────────────────
+  // 1) Se suben los CSV de "Guardado". 2) Se ubica cada pin (los "Pin colocado" ya traen
+  // lat/lng; los negocios se le preguntan a Google con GOOGLE_MAPS_API_KEY). 3) Se empareja
+  // cada pin con una clienta de la Base de Datos por nombre (título del pin y nota).
+  // Nada de esto cambia a las clientas: queda en mapa_pines para revisar y confirmar.
+  const _nzP = x => String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+  function provinciaDeLista(nombre){
+    const t = _nzP(nombre).replace(/\.csv$/,'').replace(/^prof(\(\d+\))?\.?\s*/,'').replace(/^erayba\.?\s*/,'').replace(/stodomingo/,'santo domingo').trim();
+    return PROVINCIAS_NOMBRE.find(p => _nzP(p) === t || t.includes(_nzP(p))) || null;
+  }
+  function parsearCsvPines(texto){
+    const i = texto.indexOf('Título,Nota,URL'); if (i < 0) return [];
+    const src = texto.substring(i); const filas = []; let fila = [], campo = '', q = false;
+    for (let k = 0; k < src.length; k++) {
+      const c = src[k];
+      if (q) { if (c === '"') { if (src[k+1] === '"') { campo += '"'; k++; } else q = false; } else campo += c; }
+      else if (c === '"') q = true;
+      else if (c === ',') { fila.push(campo); campo = ''; }
+      else if (c === '\n' || c === '\r') { if (c === '\r' && src[k+1] === '\n') k++; fila.push(campo); filas.push(fila); fila = []; campo = ''; }
+      else campo += c;
+    }
+    if (campo || fila.length) { fila.push(campo); filas.push(fila); }
+    return filas.slice(1).map(f => ({ titulo: (f[0]||'').trim(), nota: (f[1]||'').trim(), url: (f[2]||'').trim() })).filter(f => f.titulo || f.url);
+  }
+  function coordsDeUrl(url){ const m = String(url||'').match(/\/search\/(-?\d+\.\d+),\s*(-?\d+\.\d+)/); return m ? { lat: parseFloat(m[1]), lng: parseFloat(m[2]) } : null; }
+  function cidDeUrl(url){ const m = String(url||'').match(/!1s0x[0-9a-f]+:0x([0-9a-f]+)/i); try { return m ? BigInt('0x' + m[1]).toString() : null; } catch(e) { return null; } }
+
+  if (urlPath === '/api/pines/subir' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      const out = [];
+      for (const a of (b.archivos || [])) {
+        const nombre = String(a.nombre || '').replace(/\.csv$/i, '').trim();
+        const n = _nzP(nombre);
+        if (!/^prof|^erayba/.test(n)) { out.push({ lista: nombre, omitida: true }); continue; }
+        const provincia = provinciaDeLista(nombre);
+        const marca = /^erayba/.test(n) ? 'ERAYBA' : null;
+        const pines = parsearCsvPines(String(a.texto || ''));
+        let nuevos = 0;
+        for (const p of pines) {
+          const c = coordsDeUrl(p.url);
+          const clave = (_nzP(nombre).replace(/prof\(\d+\)/, 'prof') + '|' + (p.url || p.titulo)).substring(0, 400);
+          const r = await pool.query(`INSERT INTO mapa_pines (lista, provincia, marca, titulo, nota, url, clave, lat, lng, geo_estado)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            ON CONFLICT (clave) DO UPDATE SET titulo=$4, nota=$5, actualizado_at=NOW() RETURNING (xmax = 0) AS nuevo`,
+            [nombre.substring(0,120), provincia, marca, p.titulo.substring(0,300), p.nota.substring(0,2000), p.url, clave,
+             c ? c.lat : null, c ? c.lng : null, c ? 'csv' : 'pendiente']);
+          if (r.rows[0] && r.rows[0].nuevo) nuevos++;
+        }
+        out.push({ lista: nombre, provincia, marca, pines: pines.length, nuevos });
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, listas: out }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // Ubicar en el mapa con Google (trabajo de fondo)
+  if (urlPath === '/api/pines/ubicar' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    const KEY = String(process.env.GOOGLE_MAPS_API_KEY || '').trim();
+    if (!KEY) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:'Falta GOOGLE_MAPS_API_KEY en Railway'})); return; }
+    if (PINES_JOB.enCurso) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:true, ya:true})); return; }
+    (async () => {
+      const r = await pool.query(`SELECT id, titulo, url, provincia FROM mapa_pines WHERE lat IS NULL AND COALESCE(geo_estado,'') IN ('pendiente','fallo','') ORDER BY id`);
+      PINES_JOB = { enCurso:true, total:r.rows.length, hechos:0, ok:0, fallos:0, error:null, inicio:new Date().toISOString() };
+      for (const p of r.rows) {
+        try {
+          let loc = null, nom = null, dir = null, via = null;
+          const cid = cidDeUrl(p.url);
+          if (cid) {
+            const g = await fetch(`https://maps.googleapis.com/maps/api/place/details/json?cid=${cid}&fields=geometry,name,formatted_address&language=es&key=${encodeURIComponent(KEY)}`);
+            const j = await g.json().catch(() => ({}));
+            if (j.status === 'OK' && j.result && j.result.geometry) { loc = j.result.geometry.location; nom = j.result.name; dir = j.result.formatted_address; via = 'cid'; }
+            else if (j.status === 'REQUEST_DENIED') throw new Error('Google rechazó la clave: ' + (j.error_message || 'REQUEST_DENIED'));
+          }
+          if (!loc && p.titulo) {
+            const g = await fetch('https://places.googleapis.com/v1/places:searchText', { method:'POST',
+              headers: { 'Content-Type':'application/json', 'X-Goog-Api-Key': KEY, 'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location' },
+              body: JSON.stringify({ textQuery: p.titulo + ', ' + (p.provincia || '') + ', Ecuador', languageCode:'es', regionCode:'EC', maxResultCount: 1 }) });
+            const j = await g.json().catch(() => ({}));
+            const x = (j.places || [])[0];
+            if (x && x.location) { loc = { lat: x.location.latitude, lng: x.location.longitude }; nom = x.displayName && x.displayName.text; dir = x.formattedAddress; via = 'texto'; }
+            else if (j.error && j.error.status === 'PERMISSION_DENIED') throw new Error('Google rechazó la clave: ' + (j.error.message || ''));
+          }
+          if (loc) { await pool.query(`UPDATE mapa_pines SET lat=$2, lng=$3, geo_estado=$4, geo_nombre=$5, geo_direccion=$6, actualizado_at=NOW() WHERE id=$1`,
+                     [p.id, loc.lat, loc.lng, via, (nom||'').substring(0,300), (dir||'').substring(0,400)]); PINES_JOB.ok++; }
+          else { await pool.query(`UPDATE mapa_pines SET geo_estado='fallo' WHERE id=$1`, [p.id]); PINES_JOB.fallos++; }
+        } catch(e) {
+          if (/rechazó la clave/.test(e.message)) { PINES_JOB.error = e.message; break; }
+          PINES_JOB.fallos++;
+        }
+        PINES_JOB.hechos++;
+        await new Promise(x => setTimeout(x, 120));
+      }
+      PINES_JOB.enCurso = false; PINES_JOB.fin = new Date().toISOString();
+    })().catch(e => { PINES_JOB.enCurso = false; PINES_JOB.error = e.message; });
+    res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    return;
+  }
+
+  // Emparejar pines con clientas por nombre (título del pin y primera línea de la nota)
+  const _STOP = new Set(['de','del','la','las','el','los','y','e','en','the','and','spa','centro','estetica','estetico','esthetic','esthetics','beauty','belleza','studio','estudio','salon','sala','peluqueria','nails','unas','center','centre','skin','care','facial','integral','clinica','consultorio','dr','dra','cosmetologia','cosmiatria','cosmetics','makeup','make','up','instituto','profesional','prof','s','a','cia','ltda','sa','ec','by','bar','house','casa','de','medical','medico','estudio','glow','body','studios']);
+  const _toks = t => [...new Set(_nzP(t).replace(/[^a-z0-9ñ ]+/g,' ').split(/\s+/).filter(w => w.length >= 3 && !_STOP.has(w)))];
+  const _dice = (a, b) => { if (!a.length || !b.length) return 0; const B = new Set(b); const n = a.filter(x => B.has(x)).length; return 2 * n / (a.length + b.length); };
+  async function emparejarPines(){
+    const b = await mcyBaseSQL();
+    const cands = [];
+    (await pool.query(`${b.sql} SELECT id, nombre, nombre_ctf, asesora, provincia, tel_norm FROM base`, b.params)).rows
+      .forEach(x => cands.push({ id: x.id, nombre: x.nombre, asesora: x.asesora, provincia: x.provincia, tel: x.tel_norm, toks: [...new Set(_toks(x.nombre).concat(_toks(x.nombre_ctf)))] }));
+    const mapa = await mapaCategoriasKey();
+    (await pool.query(`SELECT p.id, p.nombre, p.categoria FROM contifico_personas p
+        WHERE NOT EXISTS (SELECT 1 FROM contifico_tel t JOIN mercately_clientes mc ON mc.tel_norm = t.tel_norm WHERE t.persona_id = p.id)`)).rows
+      .forEach(x => cands.push({ id: 'ctf:' + x.id, nombre: x.nombre, asesora: mapa[catKey(x.categoria)] || 'Sin asesora', provincia: null, toks: _toks(x.nombre) }));
+    const indice = new Map();
+    cands.forEach((c, k) => c.toks.forEach(t => { if (!indice.has(t)) indice.set(t, []); indice.get(t).push(k); }));
+    const porTel = new Map(); cands.forEach(c => { if (c.tel) porTel.set(c.tel, c); });
+    const pines = (await pool.query(`SELECT id, titulo, nota, provincia FROM mapa_pines WHERE COALESCE(match_tipo,'') <> 'manual'`)).rows;
+    let seg = 0, dud = 0, nin = 0;
+    for (const p of pines) {
+      const lineas = String(p.nota || '').split(/\n/).map(x => x.trim()).filter(Boolean);
+      const textos = [p.titulo, lineas[0] || '', lineas.join(' ')].filter(t => t && !/^-?\d|pin colocado|^marcador$/i.test(t));
+      let mejor = [], porTelefono = null;
+      const tel = (String(p.nota||'').match(/\b0?9\d{8}\b/) || [])[0];
+      if (tel) porTelefono = porTel.get(telNorm(tel)) || null;
+      const vistos = new Map();
+      textos.forEach(t => {
+        const tk = _toks(t); if (!tk.length) return;
+        const ids = new Set(); tk.forEach(w => (indice.get(w) || []).slice(0, 400).forEach(k => ids.add(k)));
+        ids.forEach(k => {
+          const c = cands[k]; let s = _dice(tk, c.toks);
+          // Una sola palabra en común solo cuenta como segura si es rara (≤2 clientas la tienen)
+          const comunes = tk.filter(w => c.toks.includes(w));
+          const fuerte = comunes.length >= 2 || (comunes.length === 1 && (indice.get(comunes[0]) || []).length <= 2 && comunes[0].length >= 5);
+          if (p.provincia && c.provincia === p.provincia) s += 0.05;
+          const prev = vistos.get(k);
+          if (!prev || prev.s < s) vistos.set(k, { s, fuerte });
+        });
+      });
+      mejor = [...vistos.entries()].sort((a,b2) => b2[1].s - a[1].s).slice(0, 3).map(([k, v]) => ({ id: cands[k].id, nombre: cands[k].nombre, asesora: cands[k].asesora, score: Math.round(Math.min(1, v.s) * 100) / 100, fuerte: v.fuerte }));
+      let tipo = 'ninguno', elegido = null, score = mejor[0] ? mejor[0].score : 0;
+      if (porTelefono) { tipo = 'seguro'; elegido = { id: porTelefono.id, nombre: porTelefono.nombre }; score = 1; }
+      else if (mejor[0] && mejor[0].score >= 0.8 && mejor[0].fuerte && (!mejor[1] || mejor[1].score <= mejor[0].score - 0.15)) { tipo = 'seguro'; elegido = mejor[0]; }
+      else if (mejor[0] && mejor[0].score >= 0.5) { tipo = 'dudoso'; }
+      if (tipo === 'seguro') seg++; else if (tipo === 'dudoso') dud++; else nin++;
+      await pool.query(`UPDATE mapa_pines SET match_tipo=$2, match_score=$3, cliente_id=$4, cliente_nombre=$5, candidatos=$6 WHERE id=$1`,
+        [p.id, tipo, score, elegido ? elegido.id : null, elegido ? String(elegido.nombre).substring(0,300) : null, JSON.stringify(mejor)]);
+    }
+    return { pines: pines.length, seguros: seg, dudosos: dud, ninguno: nin };
+  }
+  if (urlPath === '/api/pines/emparejar' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try { const d = await emparejarPines(); res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, ...d })); }
+    catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/pines/estado' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const r = await pool.query(`SELECT lista, provincia, marca, COUNT(*)::int total,
+          COUNT(*) FILTER (WHERE lat IS NOT NULL)::int ubicados, COUNT(*) FILTER (WHERE geo_estado='fallo')::int sin_ubicar,
+          COUNT(*) FILTER (WHERE match_tipo IN ('seguro','manual') AND cliente_id IS NOT NULL)::int emparejados,
+          COUNT(*) FILTER (WHERE match_tipo='dudoso')::int dudosos, COUNT(*) FILTER (WHERE match_tipo='ninguno' OR (match_tipo='manual' AND cliente_id IS NULL))::int sin_clienta
+        FROM mapa_pines GROUP BY 1,2,3 ORDER BY 4 DESC`);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, listas: r.rows, job: PINES_JOB, hay_clave: !!String(process.env.GOOGLE_MAPS_API_KEY||'').trim() }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/pines/lista' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const q = urlObj.searchParams; const par = []; const cond = [];
+      const f = q.get('filtro') || 'dudoso';
+      if (f === 'dudoso') cond.push(`match_tipo='dudoso'`);
+      else if (f === 'ninguno') cond.push(`(match_tipo='ninguno' OR (match_tipo='manual' AND cliente_id IS NULL))`);
+      else if (f === 'emparejados') cond.push(`match_tipo IN ('seguro','manual') AND cliente_id IS NOT NULL`);
+      else if (f === 'sin_ubicar') cond.push(`lat IS NULL`);
+      if (q.get('lista')) { par.push(q.get('lista')); cond.push(`lista = $${par.length}`); }
+      const r = await pool.query(`SELECT id, lista, provincia, titulo, nota, url, lat, lng, geo_estado, geo_direccion, cliente_id, cliente_nombre, match_tipo, match_score, candidatos
+        FROM mapa_pines ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''} ORDER BY lista, titulo LIMIT 300`, par);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, pines: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Confirmar (o descartar) a mano la clienta de un pin
+  if (urlPath === '/api/pines/confirmar' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      await pool.query(`UPDATE mapa_pines SET match_tipo='manual', cliente_id=$2, cliente_nombre=$3, actualizado_at=NOW() WHERE id=$1`,
+        [parseInt(b.id), b.cliente_id || null, b.cliente_id ? String(b.cliente_nombre||'').substring(0,300) : null]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Buscar una clienta por nombre para emparejar a mano
+  if (urlPath === '/api/pines/buscar-clienta' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const q = String(urlObj.searchParams.get('q') || '').trim();
+      const toks = q.split(/\s+/).filter(t => t.length >= 2).slice(0, 4);
+      if (!toks.length) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes:[] })); return; }
+      const b = await mcyBaseSQL();
+      const cond = toks.map((t, k) => `UPPER(unaccent_simple(nombre)) LIKE '%' || UPPER(unaccent_simple($${k + 3})) || '%'`).join(' AND ');
+      const r = await pool.query(`${b.sql} SELECT id, nombre, asesora FROM base WHERE ${cond} ORDER BY nombre LIMIT 20`, b.params.concat(toks));
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/pines/excel' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const r = await pool.query(`SELECT lista, provincia, titulo, nota, lat, lng, geo_estado, cliente_nombre, match_tipo, match_score, url FROM mapa_pines ORDER BY lista, titulo`);
+      const filas = [['Lista','Provincia','Pin','Nota','Lat','Lng','Ubicación','Clienta','Emparejamiento','Puntaje','Enlace']];
+      r.rows.forEach(x => filas.push([x.lista, x.provincia, x.titulo, x.nota, x.lat, x.lng, x.geo_estado, x.cliente_nombre, x.match_tipo, x.match_score, x.url]));
+      const ws = XLSX.utils.aoa_to_sheet(filas); ws['!cols'] = [{wch:20},{wch:14},{wch:36},{wch:40},{wch:11},{wch:11},{wch:10},{wch:34},{wch:13},{wch:8},{wch:50}];
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Pines');
+      res.writeHead(200, { 'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition':'attachment; filename="PINES_GOOGLE_MAPS.xlsx"', 'Cache-Control':'no-cache' });
+      res.end(XLSX.write(wb, { type:'buffer', bookType:'xlsx' }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
 

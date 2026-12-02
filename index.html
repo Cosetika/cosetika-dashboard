@@ -14641,6 +14641,19 @@ async function renderMercatelyCli(){
       </div>
       <div id="mcy-sd" style="margin-top:10px"></div>
     </details>` : ''}
+    ${esAdmin ? `<details class="card" style="margin-bottom:12px" ${window._pinAbierto?'open':''} ontoggle="window._pinAbierto=this.open;if(this.open)pinCargar()">
+      <summary style="cursor:pointer;font-size:13px;font-weight:600"><i class="ti ti-map-pins" style="margin-right:6px;color:#2563eb"></i>Pines de Google Maps</summary>
+      <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Sube los CSV de tus listas (carpeta <b>Takeout → Guardado/Save</b>; se puede escoger varios a la vez). Después: <b>1) Ubicar</b> cada pin en el mapa con Google y <b>2) Emparejar</b> cada pin con su clienta. Nada cambia en las clientas hasta revisar.</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="file" id="pin-files" multiple style="font-size:12px">
+        <button onclick="pinSubir()" style="padding:7px 13px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-upload" style="margin-right:4px"></i>Subir listas</button>
+        <button onclick="pinUbicar()" style="padding:7px 13px;border:1px solid #2563eb;background:white;color:#2563eb;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600">1) Ubicar en el mapa</button>
+        <button onclick="pinEmparejar(this)" style="padding:7px 13px;border:1px solid #15803d;background:white;color:#15803d;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600">2) Emparejar con clientas</button>
+        <a href="/api/pines/excel" style="padding:7px 13px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;color:var(--text);text-decoration:none"><i class="ti ti-file-spreadsheet" style="margin-right:4px;color:#15803d"></i>Excel</a>
+      </div>
+      <div id="pin-estado" style="margin-top:10px"></div>
+      <div id="pin-lista" style="margin-top:10px"></div>
+    </details>` : ''}
     ${cardCats}
     ${cardAgentes}
     ${mcyTarjetaGeo(esAdmin)}
@@ -14732,6 +14745,101 @@ async function mcySincronizarCtf(){
   if(!confirm('¿Leer ahora todas las fichas de clientes de Contifico (nombre, teléfono y categoría)?\n\nSolo se lee Contifico, no se cambia nada allá. Tarda unos minutos.')) return;
   try{ await fetch('/api/mercately/sync-contifico', { method:'POST' }); }catch(e){}
   setTimeout(renderMercatelyCli, 1500);
+}
+
+// ── Pines de Google Maps ──
+async function pinSubir(){
+  const inp = document.getElementById('pin-files');
+  const fs = [...(inp?.files || [])];
+  if(!fs.length) return alert('Escoge los archivos CSV de tus listas (carpeta Takeout → Guardado).');
+  const archivos = [];
+  for(const f of fs){ archivos.push({ nombre: f.name, texto: await f.text() }); }
+  try{
+    const r = await fetch('/api/pines/subir', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ archivos }) });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
+    const ok = d.listas.filter(x => !x.omitida), om = d.listas.filter(x => x.omitida);
+    alert('Listo.\n\n' + ok.map(x => x.lista + ': ' + x.pines + ' pines (' + x.nuevos + ' nuevos)' + (x.provincia ? '' : ' — ⚠ no reconocí la provincia')).join('\n')
+      + (om.length ? '\n\nOmitidas (no son de clientas): ' + om.map(x => x.lista).join(', ') : ''));
+    pinCargar();
+  }catch(e){ alert('No se pudo: ' + e.message); }
+}
+async function pinUbicar(){
+  if(!confirm('¿Ubicar en el mapa los pines que aún no tienen coordenadas?\n\nSe le pregunta a Google uno por uno (unos 2.000 la primera vez, tarda algunos minutos). Usa la clave GOOGLE_MAPS_API_KEY de Railway.')) return;
+  try{
+    const r = await fetch('/api/pines/ubicar', { method:'POST' }); const d = await r.json();
+    if(!d.ok) throw new Error(d.error||'error');
+    pinCargar();
+  }catch(e){ alert('No se pudo: ' + e.message); }
+}
+async function pinEmparejar(btn){
+  btn.disabled = true; const t = btn.innerHTML; btn.innerHTML = 'Emparejando…';
+  try{
+    const r = await fetch('/api/pines/emparejar', { method:'POST' }); const d = await r.json();
+    if(!d.ok) throw new Error(d.error||'error');
+    alert('Listo: ' + d.seguros + ' seguros, ' + d.dudosos + ' dudosos para revisar, ' + d.ninguno + ' sin clienta.\n(Los que ya confirmaste a mano no se tocan.)');
+    window._pinFiltro = 'dudoso'; pinCargar();
+  }catch(e){ alert('No se pudo: ' + e.message); }
+  btn.disabled = false; btn.innerHTML = t;
+}
+async function pinCargar(){
+  const c = document.getElementById('pin-estado'); if(!c) return;
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  try{
+    const r = await fetch('/api/pines/estado', {cache:'no-store'}); const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
+    const j = d.job || {};
+    const tot = k => d.listas.reduce((a,x) => a + (x[k]||0), 0);
+    c.innerHTML = (!d.hay_clave ? '<div style="font-size:11px;color:#b45309;margin-bottom:6px">⚠ Falta GOOGLE_MAPS_API_KEY en Railway: sin ella solo se ubican los "Pin colocado".</div>' : '')
+      + (j.enCurso ? `<div style="font-size:12px;color:#2563eb;font-weight:600;margin-bottom:6px"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Ubicando con Google… ${j.hechos} de ${j.total} (${j.ok} ubicados, ${j.fallos} sin resultado)</div>` : '')
+      + (j.error ? `<div style="font-size:12px;color:#dc2626;margin-bottom:6px">${e(j.error)}</div>` : '')
+      + (d.listas.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="background:#faf9f8"><th style="padding:6px 8px;text-align:left">Lista</th><th style="padding:6px;text-align:right">Pines</th><th style="padding:6px;text-align:right">Ubicados</th><th style="padding:6px;text-align:right;color:#15803d">Emparejados</th><th style="padding:6px;text-align:right;color:#b45309">Dudosos</th><th style="padding:6px;text-align:right">Sin clienta</th></tr></thead>
+        <tbody>${d.listas.map(x => `<tr style="border-top:0.5px solid var(--border)"><td style="padding:5px 8px">${e(x.lista)}${x.marca?' <span style="font-size:9px;color:#7c3aed;font-weight:700">'+e(x.marca)+'</span>':''}<div style="font-size:10px;color:var(--muted)">${e(x.provincia||'¿provincia?')}</div></td>
+          <td style="padding:5px;text-align:right">${x.total}</td><td style="padding:5px;text-align:right">${x.ubicados}${x.sin_ubicar?' <span style="color:#dc2626;font-size:10px">('+x.sin_ubicar+' no)</span>':''}</td>
+          <td style="padding:5px;text-align:right;color:#15803d;font-weight:700">${x.emparejados}</td><td style="padding:5px;text-align:right;color:#b45309;font-weight:700">${x.dudosos}</td><td style="padding:5px;text-align:right">${x.sin_clienta}</td></tr>`).join('')}</tbody>
+        <tfoot><tr style="background:#f3f0ec;font-weight:700"><td style="padding:6px 8px">TOTAL</td><td style="padding:6px;text-align:right">${tot('total')}</td><td style="padding:6px;text-align:right">${tot('ubicados')}</td><td style="padding:6px;text-align:right;color:#15803d">${tot('emparejados')}</td><td style="padding:6px;text-align:right;color:#b45309">${tot('dudosos')}</td><td style="padding:6px;text-align:right">${tot('sin_clienta')}</td></tr></tfoot></table>` : '<div style="font-size:12px;color:var(--muted)">Todavía no has subido listas.</div>');
+    clearTimeout(window._pinTimer);
+    if(j.enCurso) window._pinTimer = setTimeout(() => { if(document.getElementById('pin-estado')) pinCargar(); }, 4000);
+    if(d.listas.length) pinLista();
+  }catch(err){ c.innerHTML = '<div style="color:#dc2626;font-size:12px">'+e(err.message)+'</div>'; }
+}
+async function pinLista(){
+  const c = document.getElementById('pin-lista'); if(!c) return;
+  const f = window._pinFiltro || 'dudoso';
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const r = await fetch('/api/pines/lista?filtro=' + f, {cache:'no-store'}); const d = await r.json(); if(!d.ok) return;
+  const tabs = [['dudoso','Dudosos'],['ninguno','Sin clienta'],['emparejados','Emparejados'],['sin_ubicar','Sin ubicar']];
+  c.innerHTML = `<div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">${tabs.map(([k,l]) => `<button onclick="window._pinFiltro='${k}';pinLista()" style="padding:4px 11px;border-radius:14px;font-size:11px;cursor:pointer;border:1px solid ${k===f?'var(--brown)':'var(--border)'};background:${k===f?'var(--brown)':'white'};color:${k===f?'white':'var(--muted)'}">${l}</button>`).join('')}</div>
+    ${d.pines.length ? `<div style="max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:8px">${d.pines.map(p => {
+      let cands = []; try{ cands = JSON.parse(p.candidatos || '[]'); }catch(x){}
+      return `<div style="padding:8px 10px;border-bottom:0.5px solid var(--border);font-size:12px" id="pin-${p.id}">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div><b>${e(p.titulo)}</b> <span style="font-size:10px;color:var(--muted)">· ${e(p.lista)}</span>
+            ${p.nota ? `<div style="font-size:11px;color:var(--muted);white-space:pre-line">${e(p.nota).substring(0,160)}</div>` : ''}
+            ${p.lat ? `<a href="https://www.google.com/maps?q=${p.lat},${p.lng}" target="_blank" style="font-size:10px;color:#2563eb">ver en el mapa</a>` : '<span style="font-size:10px;color:#dc2626">sin ubicar</span>'}</div>
+          <div style="text-align:right">${p.cliente_nombre ? `<span style="color:#15803d;font-weight:600">✓ ${e(p.cliente_nombre)}</span> <span style="font-size:10px;color:var(--muted)">(${e(p.match_tipo)})</span>` : ''}</div>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;align-items:center">
+          ${cands.map(x => `<button onclick="pinConfirmar(${p.id},'${e(String(x.id).replace(/'/g,''))}','${e(String(x.nombre).replace(/'/g,''))}')" style="padding:3px 9px;border-radius:12px;font-size:11px;cursor:pointer;border:1px solid #bbf7d0;background:#f0fdf4;color:#166534">${e(x.nombre)} <span style="opacity:.6">${e(String(x.asesora||'').split(',')[0].split(' ')[0])} · ${Math.round((x.score||0)*100)}%</span></button>`).join('')}
+          <input placeholder="Buscar otra clienta…" onkeydown="if(event.key==='Enter')pinBuscar(${p.id},this.value)" style="padding:3px 8px;border:1px solid var(--border);border-radius:12px;font-size:11px;width:160px">
+          <button onclick="pinConfirmar(${p.id},'','')" title="No es una clienta de la Base de Datos" style="padding:3px 9px;border-radius:12px;font-size:11px;cursor:pointer;border:1px solid var(--border);background:white;color:var(--muted)">Ninguna</button>
+          <span id="pin-busq-${p.id}"></span>
+        </div></div>`; }).join('')}</div>
+      ${d.pines.length >= 300 ? '<div style="font-size:10px;color:var(--muted);margin-top:4px">Se muestran los primeros 300; el Excel trae todos.</div>' : ''}`
+    : '<div style="font-size:12px;color:var(--muted)">No hay pines en este grupo.</div>'}`;
+}
+async function pinBuscar(id, q){
+  const c = document.getElementById('pin-busq-'+id); if(!c) return;
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const r = await fetch('/api/pines/buscar-clienta?q=' + encodeURIComponent(q)); const d = await r.json();
+  c.innerHTML = (d.clientes||[]).map(x => `<button onclick="pinConfirmar(${id},'${e(String(x.id).replace(/'/g,''))}','${e(String(x.nombre).replace(/'/g,''))}')" style="padding:3px 9px;border-radius:12px;font-size:11px;cursor:pointer;border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8;margin:2px">${e(x.nombre)} <span style="opacity:.6">${e(String(x.asesora||'').split(',')[0].split(' ')[0])}</span></button>`).join('') || '<span style="font-size:11px;color:var(--muted)">sin resultados</span>';
+}
+async function pinConfirmar(id, clienteId, nombre){
+  try{
+    const r = await fetch('/api/pines/confirmar', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id, cliente_id: clienteId, cliente_nombre: nombre }) });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
+    const el = document.getElementById('pin-'+id);
+    if(el){ el.style.opacity = '0.45'; el.style.pointerEvents = 'none'; el.insertAdjacentHTML('beforeend', `<div style="font-size:11px;color:#15803d;font-weight:600">${clienteId ? '✓ Emparejado con ' + nombre.replace(/</g,'&lt;') : 'Marcado: no es clienta'}</div>`); }
+  }catch(e){ alert('No se pudo: ' + e.message); }
 }
 
 async function mcySdVer(){
