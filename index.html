@@ -9401,6 +9401,10 @@ async function renderVisitasRealizadas(){
   let lugares = [], usuarios = [];
   try{ const r = await fetch('/api/asesor-lugares', {cache:'no-store'}); const d = await r.json(); if(d.ok) lugares = d.lugares; }catch(e){}
   try{ const r = await fetch('/api/usuarios'); usuarios = await r.json(); }catch(e){}
+  // Clientas por ciudad/sector (etiquetas de la Base de Datos)
+  let conteo = {};
+  try{ const r = await fetch('/api/base/conteo-sectores', {cache:'no-store'}); const d = await r.json(); if(d.ok) conteo = d.conteo; }catch(e){}
+  window._vlConteo = conteo;
   window._vlLugares = lugares;
   const usuario = window.usuarioActual || {};
   const rol = usuario.rol || '';
@@ -9428,7 +9432,7 @@ async function renderVisitasRealizadas(){
     if(c.gira){
       const f = _vlUltima([c.ciudad, c.provincia]); const st = _vlEstado(f, DIAS_PROV); if(st==='warn'||st==='none') pend++;
       chipCiudad = `<div style="position:relative;display:inline-flex">
-        <button onclick="abrirModalVisita('${_vlJs(c.ciudad)}','provincia','${_vlJs(cur)}',this)" style="padding:7px 14px;font-size:12px;border-radius:10px;border:0.5px solid;cursor:pointer;display:flex;align-items:center;gap:6px;${_VL_COL[st]}"><i class="ti ti-map-pin"></i>Visita a ${_vlEsc(c.ciudad)}<span style="font-size:10px;opacity:0.7">${_vlDias(f)}</span></button>
+        <button onclick="vlAbrirLugar('${_vlJs(c.provincia)}','${_vlJs(c.ciudad)}','','provincia')" style="padding:7px 14px;font-size:12px;border-radius:10px;border:0.5px solid;cursor:pointer;display:flex;align-items:center;gap:6px;${_VL_COL[st]}"><i class="ti ti-map-pin"></i>Visita a ${_vlEsc(c.ciudad)}<span style="font-size:10px;opacity:0.7">${_vlDias(f)}</span>${_vlNum(c.provincia, c.ciudad, '')}</button>
         ${modo?`<button title="Quitar la visita a la ciudad" onclick="vlQuitar('${_vlJs(c.provincia)}','${_vlJs(c.ciudad)}','',true)" style="position:absolute;top:-4px;right:-4px;width:14px;height:14px;border-radius:50%;background:#dc2626;color:white;border:none;font-size:9px;cursor:pointer;line-height:1">×</button>`:''}
       </div>`;
     }
@@ -9437,7 +9441,7 @@ async function renderVisitasRealizadas(){
       const f = _vlUltima([sc]); const st = _vlEstado(f, DIAS_SECTOR); if(st==='warn'||st==='none') pend++;
       const otras = modo ? otrasDe(c.provincia, c.ciudad, sc) : [];
       return `<div style="position:relative;display:inline-flex">
-        <button onclick="abrirModalVisita('${_vlJs(sc)}','sector','${_vlJs(cur)}',this)" style="padding:6px 12px;font-size:11px;border-radius:20px;border:0.5px solid;cursor:pointer;${_VL_COL[st]}" title="${_vlDias(f)}${otras.length?' · también de '+_vlEsc(otras.join(', ')):''}">${_vlEsc(sc)}${otras.length?' <span style="opacity:.6">·'+otras.length+'</span>':''}</button>
+        <button onclick="vlAbrirLugar('${_vlJs(c.provincia)}','${_vlJs(c.ciudad)}','${_vlJs(sc)}','sector')" style="padding:6px 12px;font-size:11px;border-radius:20px;border:0.5px solid;cursor:pointer;display:inline-flex;align-items:center;gap:6px;${_VL_COL[st]}" title="${_vlDias(f)}${otras.length?' · también de '+_vlEsc(otras.join(', ')):''}">${_vlEsc(sc)}${_vlNum(c.provincia, c.ciudad, sc)}</button>
         ${modo?`<button title="Quitar" onclick="vlQuitar('${_vlJs(c.provincia)}','${_vlJs(c.ciudad)}','${_vlJs(sc)}')" style="position:absolute;top:-4px;right:-4px;width:14px;height:14px;border-radius:50%;background:#dc2626;color:white;border:none;font-size:9px;cursor:pointer;line-height:1">×</button>`:''}
       </div>`; }).join('');
     const col = mcyColor(c.ciudad);
@@ -9445,7 +9449,7 @@ async function renderVisitasRealizadas(){
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:8px">
           <span style="padding:4px 12px;border-radius:14px;font-size:13px;font-weight:700;background:${col.bg};border:1px solid ${col.bd};color:${col.tx}"><i class="ti ti-building-community" style="margin-right:4px"></i>${_vlEsc(c.ciudad)}</span>
-          <span style="font-size:11px;color:var(--muted)">${_vlEsc(prov)}${c.sectores.length?' · '+c.sectores.length+' sectores':''}</span>
+          <span style="font-size:11px;color:var(--muted)">${_vlEsc(prov)}${c.sectores.length?' · '+c.sectores.length+' sectores':''}${((window._vlConteo||{})[c.provincia+'|'+c.ciudad+'|']||{}).total ? ' · <b style="color:var(--text)">'+((window._vlConteo)[c.provincia+'|'+c.ciudad+'|'].total).toLocaleString('en-US')+'</b> clientas etiquetadas' : ''}</span>
         </div>
         ${modo?`<button onclick="vlQuitar('${_vlJs(c.provincia)}','${_vlJs(c.ciudad)}','',false)" style="background:none;border:none;color:#dc2626;cursor:pointer;font-size:11px"><i class="ti ti-trash"></i> Quitar ciudad</button>`:''}
       </div>
@@ -9505,6 +9509,36 @@ async function renderVisitasRealizadas(){
       </div>
     </div>`;
   document.getElementById('modal-visita').addEventListener('click',function(e){if(e.target===this)cerrarModalVisita();});
+}
+
+// Número de clientas etiquetadas en la ciudad/sector (pastilla dentro del chip)
+function _vlNum(provincia, ciudad, sector){
+  const o = (window._vlConteo||{})[provincia+'|'+ciudad+'|'+(sector||'')];
+  const n = o ? o.total : 0;
+  return `<span title="Clientas en la Base de Datos con este ${sector?'sector':'lugar'}" style="min-width:18px;padding:0 6px;border-radius:9px;font-size:10px;font-weight:700;line-height:16px;text-align:center;background:${n?'rgba(255,255,255,.85)':'rgba(255,255,255,.5)'};color:${n?'#3a2a18':'#9ca3af'};border:1px solid rgba(0,0,0,.08)">${n}</span>`;
+}
+// Al tocar un sector/ciudad: la ficha de visitas de siempre + cuántas clientas hay y de quién
+async function vlAbrirLugar(provincia, ciudad, sector, tipo){
+  abrirModalVisita(sector || ciudad, tipo, window._vlAsesora || '');
+  const body = document.getElementById('mv-body'); if(!body) return;
+  const caja = document.createElement('div');
+  caja.style.cssText = 'margin-bottom:14px;padding:10px 12px;background:#faf9f8;border:1px solid var(--border);border-radius:10px';
+  caja.innerHTML = '<div style="font-size:12px;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Contando clientas…</div>';
+  body.insertBefore(caja, body.firstChild);
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  try{
+    const qs = new URLSearchParams({ provincia, ciudad, sector: sector || '' });
+    const r = await fetch('/api/base/clientes-sector?' + qs); const d = await r.json();
+    if(!d.ok) throw new Error(d.error||'error');
+    const por = {}; d.clientes.forEach(c => { (por[c.asesora] = por[c.asesora] || []).push(c); });
+    const ases = Object.entries(por).sort((a,b) => b[1].length - a[1].length);
+    caja.innerHTML = `<div style="font-size:13px;font-weight:600;margin-bottom:8px"><i class="ti ti-users" style="color:var(--brown);margin-right:5px"></i>${d.clientes.length.toLocaleString('en-US')} clienta${d.clientes.length===1?'':'s'} en ${e(sector || ciudad)}</div>`
+      + (ases.length ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px">${ases.map(([a,l]) => `<span style="padding:3px 9px;border-radius:12px;font-size:11px;background:white;border:1px solid var(--border)">${e(String(a).split(',')[0])} <b>${l.length}</b></span>`).join('')}</div>
+        <details><summary style="cursor:pointer;font-size:11px;color:var(--brown)">Ver las clientas</summary>
+          <div style="max-height:220px;overflow-y:auto;margin-top:6px">${ases.map(([a,l]) => `<div style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:8px 0 3px">${e(String(a).split(',')[0])}</div>`
+            + l.map(c => `<div style="font-size:12px;padding:3px 0;border-bottom:0.5px solid #f0ebe5">${e(c.nombre)}${!sector && c.sector ? ' <span style="font-size:10px;color:var(--muted)">· '+e(c.sector)+'</span>' : ''}</div>`).join('')).join('')}</div></details>`
+        : '<div style="font-size:11px;color:var(--muted)">Todavía no hay clientas con este '+(sector?'sector':'lugar')+' en la Base de Datos.</div>');
+  }catch(err){ caja.innerHTML = '<div style="font-size:11px;color:#dc2626">No se pudo contar: '+e(err.message)+'</div>'; }
 }
 
 async function _vlPost(metodo, cuerpo){

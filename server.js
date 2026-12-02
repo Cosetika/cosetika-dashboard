@@ -12235,6 +12235,38 @@ function metricasImportacion(r){
     return;
   }
 
+  // Cuántas clientas hay en cada ciudad/sector (según la etiqueta de la Base de Datos)
+  // y de qué asesora son. Para el panel Ciudades y sectores.
+  if (urlPath === '/api/base/conteo-sectores' && req.method === 'GET') {
+    try {
+      const b = await mcyBaseSQL();
+      const r = await pool.query(`${b.sql} SELECT provincia, ciudad, COALESCE(sector,'') AS sector, asesora, COUNT(*)::int n
+        FROM base WHERE ciudad IS NOT NULL GROUP BY 1,2,3,4`, b.params);
+      const out = {};
+      const sumar = (k, ase, n) => { const o = out[k] = out[k] || { total:0, porAsesora:{} }; o.total += n; o.porAsesora[ase] = (o.porAsesora[ase] || 0) + n; };
+      r.rows.forEach(x => {
+        sumar(x.provincia + '|' + x.ciudad + '|', x.asesora, x.n);                       // toda la ciudad
+        if (x.sector) sumar(x.provincia + '|' + x.ciudad + '|' + x.sector, x.asesora, x.n);
+      });
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, conteo: out }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/base/clientes-sector' && req.method === 'GET') {
+    try {
+      const q = urlObj.searchParams;
+      const provincia = geoProv(q.get('provincia')), ciudad = geoLimpio(q.get('ciudad')), sector = geoLimpio(q.get('sector'));
+      if (!provincia || !ciudad) throw new Error('Datos incompletos');
+      const b = await mcyBaseSQL();
+      const par = b.params.concat([provincia, ciudad]);
+      let cond = 'provincia = $3 AND ciudad = $4';
+      if (sector) { par.push(sector); cond += ' AND sector = $5'; }
+      const r = await pool.query(`${b.sql} SELECT nombre, asesora, sector, telefono FROM base WHERE ${cond} ORDER BY asesora, nombre LIMIT 500`, par);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   // ─── CIUDADES Y SECTORES POR ASESORA (panel Visitas) ─────────────────────────
   async function puedeEditarLugares(req){
     const s = req.sesion || {}; if (['admin','jefa_ventas'].includes(s.rol)) return true;
