@@ -4234,8 +4234,7 @@ async function renderMapas(){
         ${p.asesora_clienta ? `<br>Asesora de la clienta: ${e(corto(p.asesora_clienta))}` : ''}
         <br>Sector en el mapa: ${p._sec ? '<b>' + e(p._sec.sector) + '</b>' + ((p._sec.asesoras||[]).length ? ' → ' + e(p._sec.asesoras.map(corto).join(', ')) : '') : '<span style="color:#9ca3af">fuera de los sectores</span>'}
         ${p.nota ? `<br><span style="color:#6b7280;white-space:pre-line">${e(p.nota).substring(0,150)}</span>` : ''}
-        <br><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank">Abrir en Google Maps</a>
-        ${p.match_tipo !== 'telefono' && p.geo_estado !== 'app' ? `<br><button onclick="mapaConectarPin(${p.id}, '${e(String(p.titulo||'').replace(/'/g,''))}')" style="margin-top:6px;padding:5px 10px;border:none;border-radius:6px;background:#15803d;color:white;font-size:11px;font-weight:600;cursor:pointer">${p.cliente_id ? 'Confirmar con celular' : 'Conectar con celular'}</button>` : '<br><span style="font-size:10px;color:#15803d">✓ Conectada por celular</span>'}</div>`);
+        <br><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank">Abrir en Google Maps</a></div>`);
   });
   // En el celular el mapa se abre donde está la asesora (si da permiso de ubicación)
   if(movil && navigator.geolocation){
@@ -4302,69 +4301,61 @@ function mapaMapear(como){
 function mapaFormulario(lat, lng, precision){
   const sec = window._mapaSectorDe ? window._mapaSectorDe(lat, lng) : null;
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-  window._mapaNuevo = { lat, lng, sec, cliente: null, buscado: '' };
+  window._mapaNuevo = { lat, lng, sec, cliente: null };
   document.getElementById('mapa-modal')?.remove();
   const m = document.createElement('div'); m.id = 'mapa-modal';
   m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:400;display:flex;align-items:center;justify-content:center;padding:16px';
-  const inp = 'width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font-size:14px';
   m.innerHTML = `<div style="background:white;border-radius:12px;width:100%;max-width:420px;max-height:90vh;overflow:auto">
     <div style="padding:14px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
       <b style="font-size:14px"><i class="ti ti-map-pin" style="color:#15803d;margin-right:5px"></i>Mapear clienta</b>
       <button onclick="document.getElementById('mapa-modal').remove()" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--muted)"><i class="ti ti-x"></i></button></div>
     <div style="padding:14px 16px;font-size:12px">
-      <div style="color:var(--muted);margin-bottom:6px">${precision ? 'Precisión ±' + precision + ' m' + (precision > 80 ? ' <span style="color:#b45309">(baja: acércate o toca el mapa)</span>' : '') : 'Punto tocado en el mapa'}</div>
-      <div style="margin-bottom:12px">Sector: ${sec ? '<b>' + e(sec.sector) + '</b>' + ((sec.asesoras||[]).length ? ' · cubre ' + e(sec.asesoras.map(x => String(x).split(',')[0]).join(', ')) : '') : '<span style="color:#b45309">fuera de los sectores conocidos</span>'}</div>
-      <label style="font-weight:600;font-size:12px">Celular de la clienta <span style="color:#dc2626">*</span></label>
-      <input id="mapa-tel" inputmode="tel" placeholder="0991234567" oninput="mapaTelCambio(this.value)" style="${inp};margin-top:4px">
-      <div id="mapa-tel-res" style="margin-top:8px;font-size:12px;color:var(--muted)">Con el celular la app la conecta con su ficha de Mercately.</div>
-      <div id="mapa-nueva" style="display:none;margin-top:8px">
-        <div style="font-size:11px;color:var(--muted);margin-bottom:4px">No existe: se crea en Mercately a tu nombre.</div>
-        <input id="mapa-nombre" placeholder="Nombre *" style="${inp};margin-top:4px">
-        <input id="mapa-apellido" placeholder="Apellido *" style="${inp};margin-top:6px">
-        <input id="mapa-negocio" placeholder="Nombre del negocio (opcional)" style="${inp};margin-top:6px">
-      </div>
-      <input id="mapa-nota" placeholder="Nota (opcional)" style="${inp};margin-top:10px">
-      <button id="mapa-guardar" onclick="mapaGuardarPin(this)" disabled style="width:100%;margin-top:12px;padding:12px;border:none;border-radius:8px;background:#15803d;color:white;font-size:14px;font-weight:600;cursor:pointer;opacity:.45">Guardar en el mapa</button>
+      <div style="color:var(--muted);margin-bottom:8px">Punto: ${lat.toFixed(5)}, ${lng.toFixed(5)}${precision ? ' · precisión ±' + precision + ' m' + (precision > 80 ? ' <span style="color:#b45309">(baja: mejor acércate o toca el mapa)</span>' : '') : ''}</div>
+      <div style="margin-bottom:10px">Sector: ${sec ? '<b>' + e(sec.sector) + '</b>' + ((sec.asesoras||[]).length ? ' · cubre ' + e(sec.asesoras.map(x => String(x).split(',')[0]).join(', ')) : '') : '<span style="color:#b45309">fuera de los sectores conocidos</span>'}</div>
+      <input id="mapa-q" placeholder="Busca la clienta por nombre…" oninput="clearTimeout(window._mapaQT);window._mapaQT=setTimeout(()=>mapaBuscarClienta(this.value),300)" style="width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+      <div id="mapa-res" style="margin-top:6px"></div>
+      <div id="mapa-elegida" style="margin-top:8px;font-weight:600;color:#15803d"></div>
+      <details style="margin-top:10px"><summary style="cursor:pointer;color:var(--brown)">No está en la lista (clienta nueva)</summary>
+        <div style="font-size:11px;color:var(--muted);margin-top:6px">Con celular se crea en Mercately a tu nombre y queda en tu Base de Datos. Sin celular queda solo como punto tuyo en el mapa.</div>
+        <input id="mapa-nombre" placeholder="Nombre" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <input id="mapa-apellido" placeholder="Apellido" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <input id="mapa-tel" placeholder="Celular (0991234567)" inputmode="tel" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <input id="mapa-negocio" placeholder="Nombre del negocio (opcional)" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px"></details>
+      <input id="mapa-nota" placeholder="Nota (opcional)" style="width:100%;margin-top:10px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+      <button onclick="mapaGuardarPin(this)" style="width:100%;margin-top:12px;padding:11px;border:none;border-radius:8px;background:#15803d;color:white;font-size:13px;font-weight:600;cursor:pointer">Guardar en el mapa</button>
     </div></div>`;
   m.addEventListener('click', ev => { if(ev.target === m) m.remove(); });
   document.body.appendChild(m);
-  setTimeout(() => document.getElementById('mapa-tel')?.focus(), 50);
+  setTimeout(() => document.getElementById('mapa-q')?.focus(), 50);
 }
-// Al escribir el celular: se busca la clienta (Mercately y Contifico)
-function mapaTelCambio(v){
-  const d = String(v||'').replace(/\D/g,'').replace(/^593/,'').replace(/^0+/,'');
-  const res = document.getElementById('mapa-tel-res'), nueva = document.getElementById('mapa-nueva'), btn = document.getElementById('mapa-guardar');
-  const n = window._mapaNuevo || {}; n.cliente = null;
-  const listo = ok => { btn.disabled = !ok; btn.style.opacity = ok ? 1 : .45; };
-  clearTimeout(window._mapaTelT);
-  if(!/^9\d{8}$/.test(d)){ nueva.style.display = 'none'; res.innerHTML = d.length >= 9 ? '<span style="color:#dc2626">El celular debe tener 10 dígitos y empezar con 09.</span>' : 'Con el celular la app la conecta con su ficha de Mercately.'; listo(false); return; }
-  res.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Buscando…';
-  window._mapaTelT = setTimeout(async () => {
-    try{
-      const r = await fetch('/api/mapa/por-telefono?tel=' + d); const j = await r.json();
-      const e = x => String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;');
-      const c = j.clienta;
-      if(c){
-        n.cliente = c; nueva.style.display = 'none';
-        const yo = String((window.usuarioActual||{}).nombre||'').toUpperCase(), suya = String(c.asesora||'').toUpperCase() === yo;
-        res.innerHTML = `<div style="padding:8px 10px;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:8px;color:#166534"><b>✓ ${e(c.nombre)}</b><div style="font-size:11px">${c.fuente === 'contifico' ? 'Contifico' : 'Mercately'} · ${e(String(c.asesora||'').split(',')[0])}</div></div>`
-          + (!suya && (window.usuarioActual||{}).rol !== 'admin' ? `<div style="margin-top:6px;color:#dc2626;font-weight:600">Cliente de ${e(String(c.asesora||'').split(',')[0])} — se mapea, pero sigue siendo de ella hasta que se cambie en Mercately.</div>` : '');
-        listo(true);
-      } else {
-        nueva.style.display = 'block'; res.innerHTML = '<span style="color:#b45309">Ese celular no está en Mercately ni en Contifico.</span>'; listo(true);
-      }
-    }catch(err){ res.textContent = 'No se pudo buscar: ' + err.message; listo(false); }
-  }, 350);
+async function mapaBuscarClienta(q){
+  const c = document.getElementById('mapa-res'); if(!c) return;
+  if(String(q||'').trim().length < 2){ c.innerHTML = ''; return; }
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  try{
+    const r = await fetch('/api/mapa/buscar-clienta?q=' + encodeURIComponent(q)); const d = await r.json();
+    window._mapaRes = d.clientes || [];
+    c.innerHTML = window._mapaRes.length ? window._mapaRes.map((x, k) => `<div onclick="mapaElegir(${k})" style="padding:7px 9px;border:1px solid var(--border);border-radius:7px;margin-top:4px;cursor:pointer">
+        <b>${e(x.nombre)}</b> <span style="font-size:10px;color:var(--muted)">${e(String(x.asesora||'').split(',')[0])}${x.sector ? ' · ' + e(x.sector) : ''}</span></div>`).join('')
+      : '<div style="color:var(--muted);padding:6px 0">No encontré clientas tuyas con ese nombre.</div>';
+  }catch(err){}
+}
+function mapaElegir(k){
+  const x = (window._mapaRes||[])[k]; if(!x) return;
+  window._mapaNuevo.cliente = x;
+  document.getElementById('mapa-elegida').textContent = '✓ ' + x.nombre;
+  document.getElementById('mapa-res').innerHTML = '';
 }
 async function mapaGuardarPin(btn){
   const n = window._mapaNuevo || {};
   const val = id => (document.getElementById(id)?.value || '').trim();
-  const tel = val('mapa-tel'), nombre = val('mapa-nombre'), apellido = val('mapa-apellido'), negocio = val('mapa-negocio');
-  if(!n.cliente && (!nombre || !apellido)) return alert('Escribe nombre y apellido para crearla en Mercately.');
+  const nombre = val('mapa-nombre'), apellido = val('mapa-apellido'), tel = val('mapa-tel'), negocio = val('mapa-negocio');
+  if(!n.cliente && !nombre && !negocio) return alert('Escoge la clienta de la lista o escribe los datos de la clienta nueva.');
   btn.disabled = true; btn.textContent = 'Guardando…';
   try{
-    // Clienta nueva: primero se crea en Mercately (agente = quien la mapea)
-    if(!n.cliente){
+    // Clienta nueva con celular: primero se crea en Mercately (agente = quien la mapea)
+    if(!n.cliente && tel){
+      if(!nombre || !apellido) throw new Error('Para crearla en Mercately escribe nombre y apellido');
       const rc = await fetch('/api/mercately/crear-cliente', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
         asesora: (window.usuarioActual||{}).nombre, nombre, apellido, telefono: tel,
         provincia: window._mapaProv, ciudad: n.sec ? n.sec.ciudad : '', sector: n.sec ? n.sec.sector : '' }) });
@@ -4373,34 +4364,14 @@ async function mapaGuardarPin(btn){
       n.cliente = { id: dc.id, nombre: dc.nombre };
     }
     const r = await fetch('/api/mapa/pin', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
-      lat: n.lat, lng: n.lng, provincia: window._mapaProv, cliente_id: n.cliente.id || null, titulo: negocio || n.cliente.nombre || [nombre, apellido].join(' '),
-      cliente_nombre: n.cliente.nombre, ciudad: n.sec ? n.sec.ciudad : '', sector: n.sec ? n.sec.sector : '', nota: val('mapa-nota') }) });
+      lat: n.lat, lng: n.lng, provincia: window._mapaProv, cliente_id: n.cliente ? n.cliente.id : null, titulo: negocio || [nombre, apellido].filter(Boolean).join(' '),
+      ciudad: n.sec ? n.sec.ciudad : '', sector: n.sec ? n.sec.sector : '', nota: document.getElementById('mapa-nota')?.value || '' }) });
     const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
     document.getElementById('mapa-modal')?.remove();
     renderMapas();
   }catch(err){ alert('No se pudo guardar: ' + err.message); btn.disabled = false; btn.textContent = 'Guardar en el mapa'; }
 }
-// Conectar un punto que vino de las listas de Google con su clienta, por celular
-async function mapaConectarPin(id, titulo){
-  const tel = (prompt('Celular de "' + titulo + '" para conectarla con su ficha:') || '').trim();
-  if(!tel) return;
-  try{
-    let r = await fetch('/api/mapa/pin/' + id + '/conectar', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ telefono: tel }) });
-    let d = await r.json();
-    if(!d.ok && d.no_existe){
-      if(!confirm('Ese celular no está en Mercately ni en Contifico.\n\n¿Crear la clienta en Mercately a tu nombre y conectarla a este punto?')) return;
-      const nombre = (prompt('Nombre:') || '').trim(), apellido = (prompt('Apellido:') || '').trim();
-      if(!nombre || !apellido) return alert('Hacen falta nombre y apellido.');
-      const rc = await fetch('/api/mercately/crear-cliente', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ asesora: (window.usuarioActual||{}).nombre, nombre, apellido, telefono: tel, provincia: window._mapaProv }) });
-      const dc = await rc.json(); if(!dc.ok) throw new Error(dc.error || 'No se pudo crear');
-      r = await fetch('/api/mapa/pin/' + id + '/conectar', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ telefono: tel }) });
-      d = await r.json();
-    }
-    if(!d.ok) throw new Error(d.error || 'error');
-    alert('Conectada con ' + d.clienta.nombre + ' (' + String(d.clienta.asesora||'').split(',')[0] + ').');
-    renderMapas();
-  }catch(err){ alert('No se pudo: ' + err.message); }
-}
+
 async function mapaUbicarSectores(btn, prov, n){
   if(!confirm('¿Ubicar con Google ' + n + ' sectores de ' + prov + '? Se busca el barrio por su nombre (una consulta por sector).')) return;
   btn.disabled = true; btn.textContent = 'Ubicando…';
