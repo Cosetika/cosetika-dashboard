@@ -4334,6 +4334,7 @@ async function initDB() {
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS radio_m INTEGER;
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS geo_estado VARCHAR(20);
+      ALTER TABLE mapa_pines ADD COLUMN IF NOT EXISTS creado_por VARCHAR(255);
       -- Pines importados de las listas de Google Maps (Takeout) y su clienta
       CREATE TABLE IF NOT EXISTS mapa_pines (
         id SERIAL PRIMARY KEY, lista VARCHAR(120), provincia VARCHAR(60), marca VARCHAR(40),
@@ -12421,10 +12422,71 @@ function metricasImportacion(r){
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
+  // Buscar clientas para mapear: cada asesora las suyas; admin y "Base de Datos todas", todas
+  if (urlPath === '/api/mapa/buscar-clienta' && req.method === 'GET') {
+    try {
+      const q = String(urlObj.searchParams.get('q') || '').trim();
+      const toks = q.split(/\s+/).filter(t => t.length >= 2).slice(0, 4);
+      if (!toks.length) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes:[] })); return; }
+      const alc = await mcyAlcance(req);
+      const b = await mcyBaseSQL();
+      const par = b.params.concat(toks);
+      let cond = toks.map((t, k) => `UPPER(unaccent_simple(nombre)) LIKE '%' || UPPER(unaccent_simple($${k + 3})) || '%'`).join(' AND ');
+      if (!alc.todo) { par.push(alc.nombre); cond += ` AND UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($${par.length}))`; }
+      const r = await pool.query(`${b.sql} SELECT id, nombre, asesora, ciudad, sector FROM base WHERE ${cond} ORDER BY nombre LIMIT 25`, par);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Mapear una clienta (o una potencial) en el punto donde está la asesora o donde tocó
+  // el mapa. Si la clienta no tenía sector, queda con el sector detectado.
+  if (urlPath === '/api/mapa/pin' && req.method === 'POST') {
+    try {
+      const b = await bodyJSON(req);
+      const lat = parseFloat(b.lat), lng = parseFloat(b.lng);
+      if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 5 || lng > -75 || lng < -92) throw new Error('Ubicación no válida');
+      const quien = (req.sesion && req.sesion.nombre) || '';
+      const provincia = geoProv(b.provincia) || null;
+      const cid = String(b.cliente_id || '').substring(0, 60) || null;
+      let nombre = String(b.cliente_nombre || b.titulo || '').trim().substring(0, 300);
+      if (!cid && !nombre) throw new Error('Escoge la clienta o escribe el nombre');
+      if (cid && !cid.startsWith('ctf:')) {
+        const alc = await mcyAlcance(req);
+        const base = await mcyBaseSQL();
+        const r = await pool.query(`${base.sql} SELECT nombre, asesora FROM base WHERE id = $3`, base.params.concat([cid]));
+        if (!r.rows.length) throw new Error('Clienta no encontrada');
+        if (!alc.todo && String(r.rows[0].asesora||'').toUpperCase() !== String(alc.nombre||'').toUpperCase()) throw new Error('Esta clienta no es tuya');
+        nombre = r.rows[0].nombre;
+      }
+      // Si la clienta ya fue mapeada desde la app, se mueve ese punto (no se duplica)
+      let id = null;
+      if (cid) { const ya = await pool.query(`SELECT id FROM mapa_pines WHERE cliente_id=$1 AND geo_estado='app' LIMIT 1`, [cid]); if (ya.rows.length) id = ya.rows[0].id; }
+      if (id) await pool.query(`UPDATE mapa_pines SET lat=$2, lng=$3, provincia=COALESCE($4, provincia), nota=$5, creado_por=$6, actualizado_at=NOW() WHERE id=$1`,
+        [id, lat, lng, provincia, String(b.nota||'').substring(0,500), quien]);
+      else {
+        const r = await pool.query(`INSERT INTO mapa_pines (lista, provincia, titulo, nota, clave, lat, lng, geo_estado, cliente_id, cliente_nombre, match_tipo, match_score, creado_por)
+          VALUES ('Mapeado en la app',$1,$2,$3,$4,$5,$6,'app',$7,$8,$9,1,$10) RETURNING id`,
+          [provincia, nombre, String(b.nota||'').substring(0,500), 'app|' + Date.now() + '|' + Math.random().toString(36).slice(2,8),
+           lat, lng, cid, cid ? nombre : null, cid ? 'manual' : 'ninguno', quien]);
+        id = r.rows[0].id;
+      }
+      // Sector detectado → etiqueta de la clienta, solo si no tenía sector
+      const ciu = geoLimpio(b.ciudad), sec = geoLimpio(b.sector);
+      if (cid && !cid.startsWith('ctf:') && provincia && ciu) {
+        await pool.query(`INSERT INTO mcy_etiquetas (cliente_id, provincia, ciudad, sector, actualizado_por, actualizado_at) VALUES ($1,$2,$3,$4,$5,NOW())
+          ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3, sector=$4, actualizado_por=$5, actualizado_at=NOW()
+          WHERE COALESCE(mcy_etiquetas.sector,'') = ''`, [cid, provincia, ciu, sec || null, 'mapa · ' + quien]);
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, id, nombre }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
   // Provincias que tienen pines ubicados (para el selector del mapa)
   if (urlPath === '/api/mapa/provincias' && req.method === 'GET') {
     try {
-      const r = await pool.query(`SELECT provincia, COUNT(*)::int n FROM mapa_pines WHERE lat IS NOT NULL AND provincia IS NOT NULL GROUP BY 1 ORDER BY 2 DESC`);
+      const r = await pool.query(`SELECT provincia, SUM(n)::int n FROM (
+          SELECT provincia, COUNT(*) n FROM mapa_pines WHERE lat IS NOT NULL AND provincia IS NOT NULL GROUP BY 1
+          UNION ALL SELECT provincia, 0 FROM geo_lugares WHERE sector <> '' GROUP BY 1) x GROUP BY 1 ORDER BY 2 DESC, 1`);
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, provincias: r.rows }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
