@@ -4011,6 +4011,8 @@ async function renderMapas(){
   cont.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i></div>';
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
   const esAdmin = (window.usuarioActual||{}).rol === 'admin';
+  // En el celular: solo el mapa con las clientas, centrado donde está la asesora
+  const movil = window.innerWidth < 768;
   // Motor: Google Maps con la clave de navegador; si no hay, Leaflet + Esri
   let gkey = null;
   try{ const rc = await fetch('/api/mapa/config'); const dc = await rc.json(); gkey = dc.google_key || null; }catch(err){}
@@ -4040,6 +4042,7 @@ async function renderMapas(){
   }catch(err){}
   const corto = n => String(n||'').split(',')[0].trim();
   const secUbic = sectores.filter(x => x.lat != null), secSin = sectores.filter(x => x.lat == null && x.geo_estado !== 'fallo');
+  const verSectores = movil ? !!window._mapaSecMovil : true;
   window._mapaSectores = secUbic;
 
   // Cada clienta mapeada cae en el sector cuyo centro le queda más cerca (dentro de su radio, con holgura)
@@ -4058,7 +4061,26 @@ async function renderMapas(){
   secUbic.forEach((x, i) => { x._col = colSec(x, i); });
   const cubre = {}; secUbic.forEach(x => { const n = (x.asesoras||[]).length ? x.asesoras.map(corto).join(' + ') : 'Sin asesora'; cubre[n] = (cubre[n]||0) + 1; });
 
-  cont.innerHTML = `
+  const botonesMapa = `
+      <div style="position:absolute;left:0;right:0;bottom:22px;display:flex;justify-content:center;gap:8px;z-index:500;pointer-events:none">
+        <button onclick="mapaMapear('gps')" style="pointer-events:auto;padding:13px 20px;border:none;background:#15803d;color:white;border-radius:26px;font-size:14px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer"><i class="ti ti-current-location" style="margin-right:6px"></i>Mapear clienta aquí</button>
+        <button onclick="mapaMapear('tocar')" title="Tocar en el mapa" style="pointer-events:auto;width:48px;height:48px;border:none;background:white;color:#15803d;border-radius:50%;font-size:20px;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer"><i class="ti ti-hand-finger"></i></button>
+      </div>
+      <button onclick="mapaCentrarEnMi()" title="Ir a mi ubicación" style="position:absolute;right:12px;top:12px;width:42px;height:42px;border:none;background:white;color:#2563eb;border-radius:50%;font-size:20px;box-shadow:0 2px 8px rgba(0,0,0,.2);cursor:pointer;z-index:500"><i class="ti ti-focus-2"></i></button>`;
+  if(movil){
+    cont.innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+      <select onchange="window._mapaProv=this.value;renderMapas()" style="padding:7px 9px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-weight:600">
+        ${provs.map(p => `<option value="${e(p.provincia)}" ${p.provincia===prov?'selected':''}>${e(p.provincia)}</option>`).join('')}</select>
+      <span style="font-size:12px;color:var(--muted)"><b style="color:var(--text)">${pines.length}</b> clientas</span>
+      <label style="font-size:12px;display:flex;align-items:center;gap:4px;margin-left:auto"><input type="checkbox" ${verSectores?'checked':''} onchange="window._mapaSecMovil=this.checked;renderMapas()" style="accent-color:#A0684A"> Sectores</label>
+    </div>
+    <div id="mapa-aviso" style="display:none;margin-bottom:8px;padding:8px 12px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;font-size:12px;color:#065f46"></div>
+    <div style="position:relative">
+      <div id="mapa-div" style="height:calc(100vh - 150px);min-height:380px;border-radius:12px;overflow:hidden;border:1px solid var(--border)"></div>
+      ${botonesMapa}
+    </div>`;
+  } else cont.innerHTML = `
     <div class="card" style="padding:12px 14px;margin-bottom:10px">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <select onchange="window._mapaProv=this.value;renderMapas()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-weight:600">
@@ -4081,7 +4103,10 @@ async function renderMapas(){
           return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;border:1px solid var(--border);background:white"><span style="width:11px;height:11px;border-radius:50%;background:${col}"></span>${e(n)} <b>${c}</b> sector${c===1?'':'es'}</span>`; }).join('')}</div>` : ''}
     </div>
     <div id="mapa-aviso" style="display:none;margin-bottom:8px;padding:8px 12px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;font-size:12px;color:#065f46"></div>
-    <div id="mapa-div" style="height:calc(100vh - 290px);min-height:420px;border-radius:12px;overflow:hidden;border:1px solid var(--border)"></div>
+    <div style="position:relative">
+      <div id="mapa-div" style="height:calc(100vh - 290px);min-height:420px;border-radius:12px;overflow:hidden;border:1px solid var(--border)"></div>
+      <button onclick="mapaCentrarEnMi()" title="Ir a mi ubicación" style="position:absolute;right:60px;top:10px;width:40px;height:40px;border:none;background:white;color:#2563eb;border-radius:50%;font-size:19px;box-shadow:0 2px 8px rgba(0,0,0,.2);cursor:pointer;z-index:500"><i class="ti ti-focus-2"></i></button>
+    </div>
     <div class="card" style="margin-top:10px;padding:0">
       <div style="display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border)">
         <b style="font-size:13px">Sectores de ${e(prov)}</b>
@@ -4114,7 +4139,11 @@ async function renderMapas(){
           etiquetas.push(new google.maps.Marker({ position: { lat, lng }, map, visible: false, clickable: false, zIndex: 5,
             icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 }, label: { text: nombre, fontSize: '11px', fontWeight: '600', color: '#1f2937' } })); },
         alTocar(fn){ map.addListener('click', ev => fn(ev.latLng.lat(), ev.latLng.lng())); },
-        ir(lat, lng){ map.panTo({ lat, lng }); map.setZoom(15); },
+        ir(lat, lng, z){ map.panTo({ lat, lng }); map.setZoom(z || 15); },
+        yo(lat, lng, prec){
+          if(this._yo){ this._yo.setMap(null); this._yoC && this._yoC.setMap(null); }
+          this._yoC = new google.maps.Circle({ center: { lat, lng }, radius: Math.min(prec || 30, 300), strokeColor: '#2563eb', strokeOpacity: 0.3, strokeWeight: 1, fillColor: '#2563eb', fillOpacity: 0.1, map, clickable: false });
+          this._yo = new google.maps.Marker({ position: { lat, lng }, map, zIndex: 50, clickable: false, icon: { path: google.maps.SymbolPath.CIRCLE, scale: 8, fillColor: '#2563eb', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 3 } }); },
         ajustar(b){ if(!b.length) return; const bb = new google.maps.LatLngBounds(); b.forEach(p => bb.extend({ lat: p[0], lng: p[1] })); map.fitBounds(bb, 20); }
       };
     }
@@ -4125,14 +4154,15 @@ async function renderMapas(){
       punto(lat, lng, col, r, html){ L.circleMarker([lat, lng], { radius: r, color: '#fff', weight: 1.2, fillColor: col, fillOpacity: 0.95 }).addTo(map).bindPopup(html); },
       circulo(lat, lng, radio, col, html, nombre){ L.circle([lat, lng], { radius: radio, color: col, weight: 1.5, fillColor: col, fillOpacity: 0.2 }).addTo(map).bindPopup(html).bindTooltip(nombre); },
       alTocar(fn){ map.on('click', ev => fn(ev.latlng.lat, ev.latlng.lng)); },
-      ir(lat, lng){ map.setView([lat, lng], 15); },
+      ir(lat, lng, z){ map.setView([lat, lng], z || 15); },
+      yo(lat, lng, prec){ if(this._yo) map.removeLayer(this._yo); this._yo = L.circleMarker([lat, lng], { radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).addTo(map); },
       ajustar(b){ if(b.length) map.fitBounds(b, { padding: [20, 20] }); }
     };
   })();
   window._mapaM = M;
   M.alTocar((lat, lng) => { if(window._mapaTocar) window._mapaTocar(lat, lng); });
 
-  secUbic.forEach(x => {
+  if(verSectores) secUbic.forEach(x => {
     const ases = (x.asesoras||[]).map(corto);
     M.circulo(x.lat, x.lng, x.radio_m || 900, x._col, `<div style="font-size:12px;line-height:1.5"><b>${e(x.sector)}</b> · ${e(x.ciudad)}<br>Cubre: ${ases.length ? '<b>' + e(ases.join(', ')) + '</b>' : '<span style="color:#b45309">nadie asignado</span>'}<br>Clientas mapeadas: <b>${enSector.get(x) || 0}</b></div>`, x.sector);
   });
@@ -4148,6 +4178,14 @@ async function renderMapas(){
         ${p.nota ? `<br><span style="color:#6b7280;white-space:pre-line">${e(p.nota).substring(0,150)}</span>` : ''}
         <br><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank">Abrir en Google Maps</a></div>`);
   });
+  // En el celular el mapa se abre donde está la asesora (si da permiso de ubicación)
+  if(movil && navigator.geolocation){
+    if(window._mapaYo && Date.now() - window._mapaYo.t < 120000){ M.ir(window._mapaYo.lat, window._mapaYo.lng, 16); M.yo(window._mapaYo.lat, window._mapaYo.lng, window._mapaYo.prec); return; }
+    navigator.geolocation.getCurrentPosition(pos => {
+      window._mapaYo = { lat: pos.coords.latitude, lng: pos.coords.longitude, prec: pos.coords.accuracy, t: Date.now() };
+      M.ir(window._mapaYo.lat, window._mapaYo.lng, 16); M.yo(window._mapaYo.lat, window._mapaYo.lng, window._mapaYo.prec);
+    }, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  }
   // Encuadre sin los pines que quedaron muy lejos del resto
   if(bounds.length){
     const med = a => { const s2 = a.slice().sort((x,y)=>x-y); return s2[Math.floor(s2.length/2)]; };
@@ -4155,6 +4193,13 @@ async function renderMapas(){
     const cerca = bounds.filter(b => Math.abs(b[0]-mLat) < 0.45 && Math.abs(b[1]-mLng) < 0.45);
     M.ajustar(cerca.length >= bounds.length * 0.6 ? cerca : bounds);
   }
+}
+function mapaCentrarEnMi(){
+  if(!navigator.geolocation) return alert('Este dispositivo no permite leer la ubicación.');
+  navigator.geolocation.getCurrentPosition(pos => {
+    window._mapaYo = { lat: pos.coords.latitude, lng: pos.coords.longitude, prec: pos.coords.accuracy, t: Date.now() };
+    if(window._mapaM){ window._mapaM.ir(window._mapaYo.lat, window._mapaYo.lng, 16); window._mapaM.yo(window._mapaYo.lat, window._mapaYo.lng, window._mapaYo.prec); }
+  }, err => alert('No se pudo leer la ubicación (' + (err.message || 'permiso negado') + '). Activa la ubicación del navegador.'), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
 }
 function mapaFiltrarTabla(q){
   const t = String(q||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase();
@@ -4173,7 +4218,10 @@ function mapaMapear(como){
   if(!navigator.geolocation) return alert('Este dispositivo no permite leer la ubicación. Usa "Tocar en el mapa".');
   if(aviso){ aviso.style.display = 'block'; aviso.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Leyendo tu ubicación…'; }
   navigator.geolocation.getCurrentPosition(
-    pos => { if(aviso) aviso.style.display = 'none'; mapaFormulario(pos.coords.latitude, pos.coords.longitude, Math.round(pos.coords.accuracy)); },
+    pos => { if(aviso) aviso.style.display = 'none';
+      window._mapaYo = { lat: pos.coords.latitude, lng: pos.coords.longitude, prec: pos.coords.accuracy, t: Date.now() };
+      if(window._mapaM){ window._mapaM.ir(pos.coords.latitude, pos.coords.longitude, 17); window._mapaM.yo(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy); }
+      mapaFormulario(pos.coords.latitude, pos.coords.longitude, Math.round(pos.coords.accuracy)); },
     err => { if(aviso) aviso.style.display = 'none'; alert('No se pudo leer la ubicación (' + (err.message || 'permiso negado') + ').\n\nActiva la ubicación del navegador o usa "Tocar en el mapa".'); },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
 }
@@ -4194,8 +4242,12 @@ function mapaFormulario(lat, lng, precision){
       <input id="mapa-q" placeholder="Busca la clienta por nombre…" oninput="clearTimeout(window._mapaQT);window._mapaQT=setTimeout(()=>mapaBuscarClienta(this.value),300)" style="width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
       <div id="mapa-res" style="margin-top:6px"></div>
       <div id="mapa-elegida" style="margin-top:8px;font-weight:600;color:#15803d"></div>
-      <details style="margin-top:10px"><summary style="cursor:pointer;color:var(--brown)">No está en la lista (clienta potencial)</summary>
-        <input id="mapa-nombre" placeholder="Nombre del negocio o de la clienta" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px"></details>
+      <details style="margin-top:10px"><summary style="cursor:pointer;color:var(--brown)">No está en la lista (clienta nueva)</summary>
+        <div style="font-size:11px;color:var(--muted);margin-top:6px">Con celular se crea en Mercately a tu nombre y queda en tu Base de Datos. Sin celular queda solo como punto tuyo en el mapa.</div>
+        <input id="mapa-nombre" placeholder="Nombre" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <input id="mapa-apellido" placeholder="Apellido" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <input id="mapa-tel" placeholder="Celular (0991234567)" inputmode="tel" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <input id="mapa-negocio" placeholder="Nombre del negocio (opcional)" style="width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px"></details>
       <input id="mapa-nota" placeholder="Nota (opcional)" style="width:100%;margin-top:10px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;font-size:13px">
       <button onclick="mapaGuardarPin(this)" style="width:100%;margin-top:12px;padding:11px;border:none;border-radius:8px;background:#15803d;color:white;font-size:13px;font-weight:600;cursor:pointer">Guardar en el mapa</button>
     </div></div>`;
@@ -4223,12 +4275,23 @@ function mapaElegir(k){
 }
 async function mapaGuardarPin(btn){
   const n = window._mapaNuevo || {};
-  const nombre = (document.getElementById('mapa-nombre')?.value || '').trim();
-  if(!n.cliente && !nombre) return alert('Escoge la clienta de la lista o escribe el nombre de la clienta potencial.');
+  const val = id => (document.getElementById(id)?.value || '').trim();
+  const nombre = val('mapa-nombre'), apellido = val('mapa-apellido'), tel = val('mapa-tel'), negocio = val('mapa-negocio');
+  if(!n.cliente && !nombre && !negocio) return alert('Escoge la clienta de la lista o escribe los datos de la clienta nueva.');
   btn.disabled = true; btn.textContent = 'Guardando…';
   try{
+    // Clienta nueva con celular: primero se crea en Mercately (agente = quien la mapea)
+    if(!n.cliente && tel){
+      if(!nombre || !apellido) throw new Error('Para crearla en Mercately escribe nombre y apellido');
+      const rc = await fetch('/api/mercately/crear-cliente', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+        asesora: (window.usuarioActual||{}).nombre, nombre, apellido, telefono: tel,
+        provincia: window._mapaProv, ciudad: n.sec ? n.sec.ciudad : '', sector: n.sec ? n.sec.sector : '' }) });
+      const dc = await rc.json();
+      if(!dc.ok) throw new Error(dc.error || 'No se pudo crear en Mercately');
+      n.cliente = { id: dc.id, nombre: dc.nombre };
+    }
     const r = await fetch('/api/mapa/pin', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
-      lat: n.lat, lng: n.lng, provincia: window._mapaProv, cliente_id: n.cliente ? n.cliente.id : null, titulo: nombre,
+      lat: n.lat, lng: n.lng, provincia: window._mapaProv, cliente_id: n.cliente ? n.cliente.id : null, titulo: negocio || [nombre, apellido].filter(Boolean).join(' '),
       ciudad: n.sec ? n.sec.ciudad : '', sector: n.sec ? n.sec.sector : '', nota: document.getElementById('mapa-nota')?.value || '' }) });
     const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
     document.getElementById('mapa-modal')?.remove();

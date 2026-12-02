@@ -12355,17 +12355,22 @@ function metricasImportacion(r){
       const provincia = geoProv(urlObj.searchParams.get('provincia') || 'PICHINCHA');
       if (!provincia) throw new Error('Provincia no válida');
       const b = await mcyBaseSQL();
+      // Cada asesora ve sus clientas y los puntos que ella mapeó; admin / "Base de Datos todas", todo
+      const alc = await mcyAlcance(req);
+      const par = b.params.concat([provincia]);
+      let extra = '';
+      if (!alc.todo) { par.push(alc.nombre); extra = ` AND (UPPER(unaccent_simple(base.asesora)) = UPPER(unaccent_simple($4)) OR UPPER(unaccent_simple(p.creado_por)) = UPPER(unaccent_simple($4)))`; }
       const r = await pool.query(`${b.sql}
-        SELECT p.id, p.titulo, p.nota, p.lat, p.lng, p.marca, p.lista, p.cliente_id, p.cliente_nombre, p.match_tipo,
-               base.asesora AS asesora_clienta, base.ciudad AS ciudad, base.sector AS sector
+        SELECT p.id, p.titulo, p.nota, p.lat, p.lng, p.marca, p.lista, p.cliente_id, p.cliente_nombre, p.match_tipo, p.creado_por, p.geo_estado,
+               COALESCE(base.asesora, CASE WHEN p.cliente_id IS NULL THEN p.creado_por END) AS asesora_clienta, base.ciudad AS ciudad, base.sector AS sector
           FROM mapa_pines p LEFT JOIN base ON base.id = p.cliente_id
-         WHERE p.provincia = $3 AND p.lat IS NOT NULL`, b.params.concat([provincia]));
+         WHERE p.provincia = $3 AND p.lat IS NOT NULL${extra}`, par);
       const lug = await pool.query(`SELECT asesora, ciudad, sector FROM asesor_lugares WHERE provincia = $1`, [provincia]);
       const porSector = {};
       lug.rows.forEach(l => { if (!l.sector) return; const k = l.ciudad + '|' + l.sector; (porSector[k] = porSector[k] || []).push(l.asesora); });
       const pines = r.rows.map(x => ({ ...x, asesora_sector: x.sector ? (porSector[x.ciudad + '|' + x.sector] || []) : [] }));
       res.writeHead(200,{'Content-Type':'application/json'});
-      res.end(JSON.stringify({ ok:true, provincia, pines, sectores_asignados: porSector }));
+      res.end(JSON.stringify({ ok:true, provincia, pines, sectores_asignados: porSector, todo: alc.todo }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
@@ -12484,9 +12489,19 @@ function metricasImportacion(r){
   // Provincias que tienen pines ubicados (para el selector del mapa)
   if (urlPath === '/api/mapa/provincias' && req.method === 'GET') {
     try {
-      const r = await pool.query(`SELECT provincia, SUM(n)::int n FROM (
+      const alc = await mcyAlcance(req);
+      let r;
+      if (alc.todo) r = await pool.query(`SELECT provincia, SUM(n)::int n FROM (
           SELECT provincia, COUNT(*) n FROM mapa_pines WHERE lat IS NOT NULL AND provincia IS NOT NULL GROUP BY 1
           UNION ALL SELECT provincia, 0 FROM geo_lugares WHERE sector <> '' GROUP BY 1) x GROUP BY 1 ORDER BY 2 DESC, 1`);
+      else {
+        const b = await mcyBaseSQL();
+        r = await pool.query(`${b.sql} SELECT provincia, SUM(n)::int n FROM (
+            SELECT p.provincia, COUNT(*) n FROM mapa_pines p LEFT JOIN base ON base.id = p.cliente_id
+             WHERE p.lat IS NOT NULL AND p.provincia IS NOT NULL
+               AND (UPPER(unaccent_simple(base.asesora)) = UPPER(unaccent_simple($3)) OR UPPER(unaccent_simple(p.creado_por)) = UPPER(unaccent_simple($3))) GROUP BY 1
+            UNION ALL SELECT provincia, 0 FROM geo_lugares WHERE sector <> '' GROUP BY 1) x GROUP BY 1 ORDER BY 2 DESC, 1`, b.params.concat([alc.nombre]));
+      }
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, provincias: r.rows }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
