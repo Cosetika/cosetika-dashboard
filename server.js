@@ -12151,7 +12151,7 @@ function metricasImportacion(r){
     const m = tras.match(/^(?:ETAPA\s+)?(\d{1,2})\s*(?:TA|DA|RA|VA|NA|MA|ERA|ER|O)?\b/) || texto.match(/\b(\d{1,2})\s*(?:TA|DA|RA|VA|NA|MA|ERA|ER)?\s+ETAPA\b/);
     return m ? parseInt(m[1]) : null;
   }
-  async function proponerSectores(provincia){
+  async function proponerSectores(provincia, alc){
     const sectores = (await pool.query(`SELECT ciudad, sector FROM geo_lugares WHERE provincia=$1 AND sector <> ''`, [provincia])).rows;
     const indice = sectores.map(x => ({ ...x, ...clavesSector(x.sector) }));
     // Raíces que pertenecen a un solo sector (si "URDESA" está en dos sectores, no sirve sola)
@@ -12162,7 +12162,9 @@ function metricasImportacion(r){
       SELECT base.id, base.nombre, base.asesora, base.direccion, base.ciudad_mcy, base.ciudad, base.sector,
         (SELECT string_agg(p.direccion, ' | ') FROM contifico_tel t JOIN contifico_personas p ON p.id = t.persona_id
           WHERE t.tel_norm = base.tel_norm AND base.tel_norm <> '' AND COALESCE(p.direccion,'') <> '') AS dir_ctf
-      FROM base WHERE base.provincia = $3 AND COALESCE(base.sector,'') = ''`, b.params.concat([provincia]));
+      FROM base WHERE base.provincia = $3 AND COALESCE(base.sector,'') = ''
+        ${alc && !alc.todo ? `AND UPPER(unaccent_simple(base.asesora)) = UPPER(unaccent_simple($4))` : ''}`,
+      b.params.concat(alc && !alc.todo ? [provincia, alc.nombre] : [provincia]));
     const propuestas = [];
     r.rows.forEach(c => {
       const texto = _nzDir([c.direccion, c.dir_ctf, c.ciudad_mcy].filter(Boolean).join(' '));
@@ -12189,12 +12191,12 @@ function metricasImportacion(r){
     });
     return { total_sin_sector: r.rows.length, propuestas, sectores: sectores.length, ciudades: ciudadesProv };
   }
+  // Lo usan admin (todas las clientas) y cada asesora (solo las suyas)
   if (urlPath === '/api/base/sector-direccion' && req.method === 'GET') {
-    if (bloquearSiNoAdmin(req, res)) return;
     try {
       const provincia = geoProv(urlObj.searchParams.get('provincia') || 'GUAYAS');
       if (!provincia) throw new Error('Provincia no válida');
-      const d = await proponerSectores(provincia);
+      const d = await proponerSectores(provincia, await mcyAlcance(req));
       if (urlObj.searchParams.get('excel') === '1') {
         const filas = [['Clienta','Asesora','Dirección','Ciudad propuesta','Sector propuesto','Coincidencia']];
         d.propuestas.forEach(x => filas.push([x.nombre, x.asesora, x.direccion, x.ciudad, x.sector, x.seguro ? 'nombre completo' : 'parcial']));
@@ -12213,20 +12215,19 @@ function metricasImportacion(r){
     return;
   }
   if (urlPath === '/api/base/sector-direccion' && req.method === 'POST') {
-    if (bloquearSiNoAdmin(req, res)) return;
     try {
       const b = await bodyJSON(req);
       const provincia = geoProv(b.provincia || 'GUAYAS');
       if (!provincia) throw new Error('Provincia no válida');
-      const d = await proponerSectores(provincia);
+      const d = await proponerSectores(provincia, await mcyAlcance(req));
       const lista = d.propuestas.filter(x => b.solo_seguras ? x.seguro : true);
       let n = 0;
       for (const x of lista) {
         // Nunca se pisa un sector ya puesto
         const r = await pool.query(`INSERT INTO mcy_etiquetas (cliente_id, provincia, ciudad, sector, actualizado_por, actualizado_at)
-          VALUES ($1,$2,$3,$4,'auto (dirección)',NOW())
-          ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3, sector=$4, actualizado_por='auto (dirección)', actualizado_at=NOW()
-          WHERE COALESCE(mcy_etiquetas.sector,'') = ''`, [x.id, provincia, x.ciudad, x.sector]);
+          VALUES ($1,$2,$3,$4,$5,NOW())
+          ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3, sector=$4, actualizado_por=$5, actualizado_at=NOW()
+          WHERE COALESCE(mcy_etiquetas.sector,'') = ''`, [x.id, provincia, x.ciudad, x.sector, 'auto (dirección) · ' + ((req.sesion && req.sesion.nombre) || '')]);
         n += r.rowCount || 0;
       }
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, aplicadas: n }));

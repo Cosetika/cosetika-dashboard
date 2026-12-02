@@ -14597,9 +14597,9 @@ async function renderMercatelyCli(){
     </div>
     ${res.total===0 && !sync.enCurso ? '<div class="card" style="padding:18px;font-size:13px;color:var(--muted)">Todavía no se han traído las clientas de Mercately.'+(esAdmin?' Pulsa <b>Sincronizar ahora</b>: tarda unos minutos (son ~15.000).':'')+'</div>' : ''}
     ${cardCtf}
-    ${esAdmin ? `<details class="card" style="margin-bottom:12px" ${window._mcySdAbierto?'open':''} ontoggle="window._mcySdAbierto=this.open">
+    ${res.total ? `<details class="card" style="margin-bottom:12px" ${window._mcySdAbierto?'open':''} ontoggle="window._mcySdAbierto=this.open">
       <summary style="cursor:pointer;font-size:13px;font-weight:600"><i class="ti ti-map-search" style="margin-right:6px;color:var(--brown)"></i>Poner el sector desde la dirección</summary>
-      <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Busca en la dirección de cada clienta (la de Mercately y la de su ficha de Contifico) el nombre de algún sector de la provincia. Primero ves la propuesta; solo se guarda al pulsar <b>Aplicar</b>, y nunca se cambia un sector que ya esté puesto.</div>
+      <div style="font-size:11px;color:var(--muted);margin:8px 0;line-height:1.5">Busca en la dirección de cada clienta${res.todo?'':' <b>tuya</b>'} (la de Mercately y la de su ficha de Contifico) el nombre de algún sector de la provincia. Primero ves la propuesta; solo se guarda al pulsar <b>Aplicar</b>, y nunca se cambia un sector que ya esté puesto.</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <select id="mcy-sd-prov" style="padding:7px 9px;border:1px solid var(--border);border-radius:8px;font-size:12px">
           ${(((window._geo||{}).provincias)||['GUAYAS']).map(p=>`<option ${p===(window._mcySdProv||'GUAYAS')?'selected':''}>${esc(p)}</option>`).join('')}</select>
