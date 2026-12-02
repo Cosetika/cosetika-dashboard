@@ -1959,6 +1959,55 @@ async function completarPedidosDesdeWoo(limite = 25){
 let PINES_JOB = { enCurso:false, total:0, hechos:0, ok:0, fallos:0, error:null };
 let WOO_PEDIDOS_ESTADO = { ultimo: null, ok: null, nuevos: 0, revisados: 0, error: null };
 const WOO_ESTADOS_IGNORADOS = new Set(['pending','failed','cancelled','refunded','checkout-draft','trash','draft']);
+// Guarda un pedido de WooCommerce si es nuevo (lo usan la consulta periódica y el webhook).
+// Devuelve true si entró como pedido nuevo.
+async function guardarOrdenWoo(o, base){
+  if (!o || WOO_ESTADOS_IGNORADOS.has(String(o.status || ''))) return false;
+  const num = String(o.number || o.id || '').trim(); if (!num) return false;
+  // Día del pedido = cuando se PAGÓ (es cuando WooCommerce manda el correo "Nuevo
+  // pedido"); si aún no tiene fecha de pago, cuando se creó.
+  const fecha = String(o.date_paid || o.date_created || '').substring(0, 10) || new Date().toISOString().substring(0, 10);
+  const ya = await pool.query('SELECT fecha, email_uid, facturado, prefactura_doc FROM pedidos_web WHERE numero_pedido=$1', [num]);
+  if (ya.rows.length) {
+    // Si lo trajo esta misma sincronización con la fecha de creación y todavía no se
+    // ha tocado (sin prefactura ni factura), se pasa al día en que se pagó
+    const x = ya.rows[0];
+    const f0 = x.fecha instanceof Date ? `${x.fecha.getFullYear()}-${String(x.fecha.getMonth()+1).padStart(2,'0')}-${String(x.fecha.getDate()).padStart(2,'0')}` : String(x.fecha || '').substring(0, 10);
+    if (x.email_uid === 'woo-api' && !x.facturado && !x.prefactura_doc && f0 !== fecha)
+      await pool.query('UPDATE pedidos_web SET fecha=$2 WHERE numero_pedido=$1', [num, fecha]);
+    return false;
+  }
+  const b = o.billing || {}, sh = o.shipping || {};
+  const cliente = [b.first_name, b.last_name].filter(Boolean).join(' ').trim() || String(b.company || '').trim() || '—';
+  const prods = (o.line_items || []).map(it => {
+    const cant = parseFloat(it.quantity || 0);
+    const tot = Math.round((parseFloat(it.total || 0) + parseFloat(it.total_tax || 0)) * 100) / 100;
+    return { sku: it.sku || '', nombre: it.name || '', cantidad: cant, total: tot, precio: cant ? Math.round(tot / cant * 100) / 100 : tot };
+  });
+  const subtotal = (o.line_items || []).reduce((a, it) => a + parseFloat(it.subtotal || 0), 0);
+  let tel = String(b.phone || '').replace(/\D/g,'');
+  if (/^593\d{9}$/.test(tel)) tel = '0' + tel.substring(3);      // +593 98… → 098… (como en el correo)
+  tel = tel.substring(0, 20);
+  const dir = [sh.address_1 || b.address_1, sh.address_2 || b.address_2].filter(Boolean).join(' · ').substring(0, 390);
+  const ins = await pool.query(
+    `INSERT INTO pedidos_web (numero_pedido, fecha, cliente_nombre, cedula_ruc, telefono, subtotal, total, productos, email_uid,
+       email, direccion, ciudad, provincia_env, nota_cliente, metodo_pago)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'woo-api',$9,$10,$11,$12,$13,$14)
+     ON CONFLICT (numero_pedido) DO NOTHING RETURNING id`,
+    [num, fecha, cliente.substring(0, 490), cedulaDesdeOrdenWoo(o) || null, tel || null,
+     Math.round(subtotal * 100) / 100, parseFloat(o.total || 0), JSON.stringify(prods),
+     String(b.email || '').substring(0, 190) || null, dir || null, String(sh.city || b.city || '').substring(0, 140) || null,
+     String(sh.state || b.state || '').substring(0, 140) || null, String(o.customer_note || '').substring(0, 900) || null,
+     String(o.payment_method_title || o.payment_method || '').substring(0, 115) || null]);
+  if (ins.rows.length) {
+    try { const pInfo = await pagoInfoDeOrdenWoo(o, base);
+      if (pInfo) await pool.query('UPDATE pedidos_web SET pago_info=$2 WHERE numero_pedido=$1', [num, JSON.stringify(pInfo)]); } catch(e) {}
+    console.log(`🛒 Nuevo pedido #${num} desde WooCommerce (${base.origen || 'API'}) — enviando push`);
+    enviarPushATodos({ title: 'Nuevo pedido', body: `${cliente.substring(0, 90)}\n$${parseFloat(o.total || 0).toFixed(2)}`, tag: `pedido-${num}`, url: '/' }).catch(() => {});
+    return true;
+  }
+  return false;
+}
 async function sincronizarPedidosDesdeWoo(horas = 48){
   const WOO_URL0 = (process.env.WOO_URL || '').trim();
   const mU = WOO_URL0.match(/https?:\/\/[^\s"']+/);
@@ -1981,52 +2030,8 @@ async function sincronizarPedidosDesdeWoo(horas = 48){
       if (lista.length < 50) break;
     }
     let nuevos = 0;
-    for (const o of ordenes) {
-      if (!o || WOO_ESTADOS_IGNORADOS.has(String(o.status || ''))) continue;
-      const num = String(o.number || o.id || '').trim(); if (!num) continue;
-      // Día del pedido = cuando se PAGÓ (es cuando WooCommerce manda el correo "Nuevo
-      // pedido"); si aún no tiene fecha de pago, cuando se creó.
-      const fecha = String(o.date_paid || o.date_created || '').substring(0, 10) || new Date().toISOString().substring(0, 10);
-      const ya = await pool.query('SELECT fecha, email_uid, facturado, prefactura_doc FROM pedidos_web WHERE numero_pedido=$1', [num]);
-      if (ya.rows.length) {
-        // Si lo trajo esta misma sincronización con la fecha de creación y todavía no se
-        // ha tocado (sin prefactura ni factura), se pasa al día en que se pagó
-        const x = ya.rows[0];
-        const f0 = x.fecha instanceof Date ? `${x.fecha.getFullYear()}-${String(x.fecha.getMonth()+1).padStart(2,'0')}-${String(x.fecha.getDate()).padStart(2,'0')}` : String(x.fecha || '').substring(0, 10);
-        if (x.email_uid === 'woo-api' && !x.facturado && !x.prefactura_doc && f0 !== fecha)
-          await pool.query('UPDATE pedidos_web SET fecha=$2 WHERE numero_pedido=$1', [num, fecha]);
-        continue;
-      }
-      const b = o.billing || {}, sh = o.shipping || {};
-      const cliente = [b.first_name, b.last_name].filter(Boolean).join(' ').trim() || String(b.company || '').trim() || '—';
-      const prods = (o.line_items || []).map(it => {
-        const cant = parseFloat(it.quantity || 0);
-        const tot = Math.round((parseFloat(it.total || 0) + parseFloat(it.total_tax || 0)) * 100) / 100;
-        return { sku: it.sku || '', nombre: it.name || '', cantidad: cant, total: tot, precio: cant ? Math.round(tot / cant * 100) / 100 : tot };
-      });
-      const subtotal = (o.line_items || []).reduce((a, it) => a + parseFloat(it.subtotal || 0), 0);
-      let tel = String(b.phone || '').replace(/\D/g,'');
-      if (/^593\d{9}$/.test(tel)) tel = '0' + tel.substring(3);      // +593 98… → 098… (como en el correo)
-      tel = tel.substring(0, 20);
-      const dir = [sh.address_1 || b.address_1, sh.address_2 || b.address_2].filter(Boolean).join(' · ').substring(0, 390);
-      const ins = await pool.query(
-        `INSERT INTO pedidos_web (numero_pedido, fecha, cliente_nombre, cedula_ruc, telefono, subtotal, total, productos, email_uid,
-           email, direccion, ciudad, provincia_env, nota_cliente, metodo_pago)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'woo-api',$9,$10,$11,$12,$13,$14)
-         ON CONFLICT (numero_pedido) DO NOTHING RETURNING id`,
-        [num, fecha, cliente.substring(0, 490), cedulaDesdeOrdenWoo(o) || null, tel || null,
-         Math.round(subtotal * 100) / 100, parseFloat(o.total || 0), JSON.stringify(prods),
-         String(b.email || '').substring(0, 190) || null, dir || null, String(sh.city || b.city || '').substring(0, 140) || null,
-         String(sh.state || b.state || '').substring(0, 140) || null, String(o.customer_note || '').substring(0, 900) || null,
-         String(o.payment_method_title || o.payment_method || '').substring(0, 115) || null]);
-      if (ins.rows.length) {
-        nuevos++;
-        try { const pInfo = await pagoInfoDeOrdenWoo(o, { url: WOO_URL, ck: CK, cs: CS });
-          if (pInfo) await pool.query('UPDATE pedidos_web SET pago_info=$2 WHERE numero_pedido=$1', [num, JSON.stringify(pInfo)]); } catch(e) {}
-        console.log(`🛒 Nuevo pedido #${num} desde la API de WooCommerce — enviando push`);
-        enviarPushATodos({ title: 'Nuevo pedido', body: `${cliente.substring(0, 90)}\n$${parseFloat(o.total || 0).toFixed(2)}`, tag: `pedido-${num}`, url: '/' }).catch(() => {});
-      }
-    }
+    const base = { url: WOO_URL, ck: CK, cs: CS, origen: 'consulta' };
+    for (const o of ordenes) { if (await guardarOrdenWoo(o, base)) nuevos++; }
     WOO_PEDIDOS_ESTADO = { ultimo: new Date().toISOString(), ok: true, nuevos, revisados: ordenes.length, error: null };
     if (nuevos) console.log(`✓ Pedidos desde WooCommerce: ${nuevos} nuevo(s) de ${ordenes.length} revisados`);
   } catch(e) {
@@ -2035,8 +2040,16 @@ async function sincronizarPedidosDesdeWoo(horas = 48){
   }
   return WOO_PEDIDOS_ESTADO;
 }
-setTimeout(() => sincronizarPedidosDesdeWoo(24).catch(e => console.error(e)), 20 * 1000);
-setInterval(() => sincronizarPedidosDesdeWoo(24).catch(e => console.error(e)), 3 * 60 * 1000);
+// Con el webhook activo los pedidos llegan al instante; la consulta queda de respaldo
+// cada 15 min. Si el webhook no ha avisado nada en la última hora, se consulta cada 3 min.
+let WOO_WEBHOOK_ULTIMO = 0, WOO_CONSULTA_ULTIMA = 0;
+setTimeout(() => { WOO_CONSULTA_ULTIMA = Date.now(); sincronizarPedidosDesdeWoo(24).catch(e => console.error(e)); }, 20 * 1000);
+setInterval(() => {
+  const webhookVivo = Date.now() - WOO_WEBHOOK_ULTIMO < 60 * 60 * 1000;
+  if (webhookVivo && Date.now() - WOO_CONSULTA_ULTIMA < 15 * 60 * 1000) return;
+  WOO_CONSULTA_ULTIMA = Date.now();
+  sincronizarPedidosDesdeWoo(24).catch(e => console.error(e));
+}, 3 * 60 * 1000);
 
 setTimeout(() => completarPedidosDesdeWoo(5).catch(e=>console.error(e)), 90 * 1000);
 setInterval(() => completarPedidosDesdeWoo(5).catch(e=>console.error(e)), 5 * 60 * 1000);
@@ -4670,6 +4683,8 @@ function esLlamadaDeServicio(req, urlPath){
 // que no esté aquí necesita sesión válida.
 const RUTAS_PUBLICAS = [
   ['POST', '/api/login'],
+  // WooCommerce avisa cada pedido al instante; se valida con la firma secreta del webhook
+  ['POST', '/api/woo/webhook'],
   ['GET',  '/api/version']
 ];
 
@@ -5687,6 +5702,41 @@ const server = http.createServer(async (req, res) => {
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({error:e.message})); }
     return;
   }
+  // ─── WEBHOOK DE WOOCOMMERCE: el pedido llega en el momento en que se crea/paga ───
+  // En WooCommerce → Ajustes → Avanzado → Webhooks: "Pedido creado" y "Pedido
+  // actualizado" apuntando a /api/woo/webhook con el secreto WOO_WEBHOOK_SECRET.
+  if (urlPath === '/api/woo/webhook' && req.method === 'POST') {
+    try {
+      const raw = await bodyBuffer(req);
+      const SECRETO = String(process.env.WOO_WEBHOOK_SECRET || '').trim();
+      const firma = String(req.headers['x-wc-webhook-signature'] || '');
+      // La primera vez WooCommerce manda un "ping" sin firma (webhook_id=…): se acepta
+      if (!firma && /^webhook_id=/.test(raw.toString('utf8'))) { res.writeHead(200); res.end('ok'); return; }
+      if (!SECRETO) { res.writeHead(503); res.end('Falta WOO_WEBHOOK_SECRET'); return; }
+      const esperado = crypto.createHmac('sha256', SECRETO).update(raw).digest('base64');
+      if (firma.length !== esperado.length || !crypto.timingSafeEqual(Buffer.from(firma), Buffer.from(esperado))) {
+        console.log('⚠ Webhook de WooCommerce con firma inválida'); res.writeHead(401); res.end('firma'); return;
+      }
+      res.writeHead(200); res.end('ok');            // se responde YA; WooCommerce espera poco
+      WOO_WEBHOOK_ULTIMO = Date.now();
+      let o = null; try { o = JSON.parse(raw.toString('utf8')); } catch(e) { return; }
+      if (!o || !o.id) return;
+      let WOO_URL = (process.env.WOO_URL || '').trim(); const mU = WOO_URL.match(/https?:\/\/[^\s"']+/); WOO_URL = (mU ? mU[0] : WOO_URL).replace(/\/+$/, '');
+      const base = { url: WOO_URL, ck: process.env.WOO_CK || process.env.WC_CONSUMER_KEY || '', cs: process.env.WOO_CS || process.env.WC_CONSUMER_SECRET || '', origen: 'webhook' };
+      const nuevo = await guardarOrdenWoo(o, base);
+      // Pedido que ya estaba: si es con tarjeta y aún no tiene los datos del cobro, se completan
+      if (!nuevo) {
+        const num = String(o.number || o.id);
+        const r = await pool.query(`SELECT pago_info FROM pedidos_web WHERE numero_pedido=$1`, [num]);
+        if (r.rows.length && (!r.rows[0].pago_info || /"vacio":true/.test(r.rows[0].pago_info))) {
+          const pInfo = await pagoInfoDeOrdenWoo(o, base);
+          if (pInfo) await pool.query('UPDATE pedidos_web SET pago_info=$2 WHERE numero_pedido=$1', [num, JSON.stringify(pInfo)]);
+        }
+      }
+    } catch(e) { console.error('Webhook WooCommerce:', e.message); try { if (!res.headersSent) { res.writeHead(500); res.end('error'); } } catch(x) {} }
+    return;
+  }
+
   // GET /api/pedidos-web/sync → fuerza una sincronización manual con la casilla de correo
   if (urlPath === '/api/pedidos-web/sync' && req.method === 'GET') {
     try {
