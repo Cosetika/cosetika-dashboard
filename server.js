@@ -12122,6 +12122,118 @@ function metricasImportacion(r){
     return;
   }
 
+  // ─── SECTOR DESDE LA DIRECCIÓN (Base de Datos) ──────────────────────────────
+  // Para las clientas de una provincia que aún no tienen sector, se busca en su dirección
+  // (la de Mercately y la de su ficha de Contifico, cruzada por teléfono) el nombre de
+  // algún sector del catálogo de esa provincia. Primero se muestra la propuesta; solo al
+  // pulsar "Aplicar" se guarda, y nunca se pisa un sector ya puesto a mano.
+  const _nzDir = x => ' ' + String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase()
+    .replace(/\bCDLA\.?\b|\bCIUDADELA\b|\bURB\.?\b|\bURBANIZACION\b|\bCOOP\.?\b|\bCOOPERATIVA\b|\bSECTOR\b|\bBARRIO\b/g, ' ')
+    .replace(/[^A-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  const _GENERICAS = new Set(['PUERTO','CERRO','CIUDAD','VIA','AV','AVENIDA','CALLE','CENTRO','NORTE','SUR','ESTE','OESTE','NUEVA','NUEVO','VIEJA','VIEJO','SAN','SANTA','LA','LAS','LOS','EL','DEL','DE','ETAPA','ETAPAS','PARES','IMPARES','BLOQUES','MZ','VILLA']);
+  function clavesSector(nombre){
+    // "Alborada: etapas pares" → ALBORADA · "La Garzota 1 y 2" → GARZOTA · "Urdesa Central" → URDESA CENTRAL (+ raíz URDESA)
+    let t = String(nombre||'').split(':')[0];
+    t = _nzDir(t).replace(/\b(ETAPAS?|PARES|IMPARES|BLOQUES|Y)\b/g, ' ').replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
+    const sinArt = t.replace(/^(LA|LAS|LOS|EL)\s+/, '').trim();
+    const claves = new Set(); if (sinArt.length >= 4) claves.add(sinArt);
+    const raiz = sinArt.split(' ').find(w => w.length >= 5 && !_GENERICAS.has(w));
+    // Sectores partidos por etapas pares / impares ("Sauces: etapas pares (2, 4, 6…)")
+    const nm = _nzDir(nombre);
+    const paridad = /\bIMPARES\b/.test(nm) ? 1 : (/\bPARES\b/.test(nm) ? 0 : null);
+    return { completas: [...claves], raiz: raiz || null, paridad };
+  }
+  // Número de etapa que trae la dirección junto al nombre del sector ("SAUCES 6", "ALBORADA 5TA ETAPA")
+  function etapaEn(texto, clave){
+    const k = ' ' + clave + ' ';
+    const i = texto.indexOf(k); if (i < 0) return null;
+    const tras = texto.substring(i + k.length, i + k.length + 25);
+    const m = tras.match(/^(?:ETAPA\s+)?(\d{1,2})\s*(?:TA|DA|RA|VA|NA|MA|ERA|ER|O)?\b/) || texto.match(/\b(\d{1,2})\s*(?:TA|DA|RA|VA|NA|MA|ERA|ER)?\s+ETAPA\b/);
+    return m ? parseInt(m[1]) : null;
+  }
+  async function proponerSectores(provincia){
+    const sectores = (await pool.query(`SELECT ciudad, sector FROM geo_lugares WHERE provincia=$1 AND sector <> ''`, [provincia])).rows;
+    const indice = sectores.map(x => ({ ...x, ...clavesSector(x.sector) }));
+    // Raíces que pertenecen a un solo sector (si "URDESA" está en dos sectores, no sirve sola)
+    const cuentaRaiz = {}; indice.forEach(x => { if (x.raiz) cuentaRaiz[x.raiz] = (cuentaRaiz[x.raiz] || 0) + 1; });
+    const ciudadesProv = [...new Set((await pool.query(`SELECT ciudad FROM geo_lugares WHERE provincia=$1 AND sector=''`, [provincia])).rows.map(r => r.ciudad))];
+    const b = await mcyBaseSQL();
+    const r = await pool.query(`${b.sql}
+      SELECT base.id, base.nombre, base.asesora, base.direccion, base.ciudad_mcy, base.ciudad, base.sector,
+        (SELECT string_agg(p.direccion, ' | ') FROM contifico_tel t JOIN contifico_personas p ON p.id = t.persona_id
+          WHERE t.tel_norm = base.tel_norm AND base.tel_norm <> '' AND COALESCE(p.direccion,'') <> '') AS dir_ctf
+      FROM base WHERE base.provincia = $3 AND COALESCE(base.sector,'') = ''`, b.params.concat([provincia]));
+    const propuestas = [];
+    r.rows.forEach(c => {
+      const texto = _nzDir([c.direccion, c.dir_ctf, c.ciudad_mcy].filter(Boolean).join(' '));
+      if (texto.trim().length < 3) return;
+      let mejor = null, puntos = 0, empate = false;
+      indice.forEach(x => {
+        // Si la clienta ya tiene ciudad etiquetada, solo sectores de esa ciudad
+        if (c.ciudad && x.ciudad !== c.ciudad) return;
+        let p = 0;
+        x.completas.forEach(k => { if (texto.includes(' ' + k + ' ')) p = Math.max(p, 100 + k.length); });
+        if (!p && x.raiz && cuentaRaiz[x.raiz] === 1 && texto.includes(' ' + x.raiz + ' ')) p = 50 + x.raiz.length;
+        if (!p) return;
+        // Pares/impares: si la dirección dice la etapa y no cuadra, ese sector no es
+        if (x.paridad !== null) {
+          const n = etapaEn(texto, x.completas[0] || x.raiz || '') ?? (x.raiz ? etapaEn(texto, x.raiz) : null);
+          if (n !== null) { if (n % 2 !== x.paridad) return; p += 5; }
+        }
+        if (p > puntos) { mejor = x; puntos = p; empate = false; }
+        else if (p === puntos && mejor && mejor.sector !== x.sector) empate = true;
+      });
+      if (!mejor || empate) return;
+      propuestas.push({ id: c.id, nombre: c.nombre, asesora: c.asesora, ciudad: mejor.ciudad, sector: mejor.sector,
+        direccion: [c.direccion, c.dir_ctf].filter(Boolean).join(' | ').substring(0, 300), seguro: puntos >= 100 });
+    });
+    return { total_sin_sector: r.rows.length, propuestas, sectores: sectores.length, ciudades: ciudadesProv };
+  }
+  if (urlPath === '/api/base/sector-direccion' && req.method === 'GET') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const provincia = geoProv(urlObj.searchParams.get('provincia') || 'GUAYAS');
+      if (!provincia) throw new Error('Provincia no válida');
+      const d = await proponerSectores(provincia);
+      if (urlObj.searchParams.get('excel') === '1') {
+        const filas = [['Clienta','Asesora','Dirección','Ciudad propuesta','Sector propuesto','Coincidencia']];
+        d.propuestas.forEach(x => filas.push([x.nombre, x.asesora, x.direccion, x.ciudad, x.sector, x.seguro ? 'nombre completo' : 'parcial']));
+        const ws = XLSX.utils.aoa_to_sheet(filas); ws['!cols'] = [{wch:36},{wch:22},{wch:70},{wch:16},{wch:30},{wch:16}];
+        const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Propuesta');
+        const buf = XLSX.write(wb, { type:'buffer', bookType:'xlsx' });
+        res.writeHead(200, { 'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition':`attachment; filename="SECTORES_${provincia.normalize('NFD').replace(/[^A-Z]/g,'')}.xlsx"`, 'Cache-Control':'no-cache' });
+        res.end(buf); return;
+      }
+      const porSector = {}; d.propuestas.forEach(x => { const k = x.ciudad + ' · ' + x.sector; porSector[k] = (porSector[k] || 0) + 1; });
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, provincia, total_sin_sector: d.total_sin_sector, con_propuesta: d.propuestas.length,
+        seguras: d.propuestas.filter(x => x.seguro).length, por_sector: porSector, muestra: d.propuestas.slice(0, 150), sectores: d.sectores }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/base/sector-direccion' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      const provincia = geoProv(b.provincia || 'GUAYAS');
+      if (!provincia) throw new Error('Provincia no válida');
+      const d = await proponerSectores(provincia);
+      const lista = d.propuestas.filter(x => b.solo_seguras ? x.seguro : true);
+      let n = 0;
+      for (const x of lista) {
+        // Nunca se pisa un sector ya puesto
+        const r = await pool.query(`INSERT INTO mcy_etiquetas (cliente_id, provincia, ciudad, sector, actualizado_por, actualizado_at)
+          VALUES ($1,$2,$3,$4,'auto (dirección)',NOW())
+          ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3, sector=$4, actualizado_por='auto (dirección)', actualizado_at=NOW()
+          WHERE COALESCE(mcy_etiquetas.sector,'') = ''`, [x.id, provincia, x.ciudad, x.sector]);
+        n += r.rowCount || 0;
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, aplicadas: n }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   // ─── CIUDADES Y SECTORES POR ASESORA (panel Visitas) ─────────────────────────
   async function puedeEditarLugares(req){
     const s = req.sesion || {}; if (['admin','jefa_ventas'].includes(s.rol)) return true;
