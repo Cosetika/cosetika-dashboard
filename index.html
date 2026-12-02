@@ -4010,9 +4010,21 @@ async function renderMapas(){
   const cont = document.getElementById('visitas-content'); if(!cont) return;
   cont.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i></div>';
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  // Motor del mapa: Google Maps si hay clave de navegador (GOOGLE_MAPS_BROWSER_KEY); si no,
+  // Leaflet con el fondo de Esri, que no pide clave.
+  let gkey = null;
+  try{ const rc = await fetch('/api/mapa/config'); const dc = await rc.json(); gkey = dc.google_key || null; }catch(err){}
   try{
-    if(!document.querySelector('link[href*="leaflet"]')){ const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l); }
-    await _cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js');
+    if(gkey){
+      if(!(window.google && window.google.maps)){
+        await new Promise((ok, ko) => { window.__gmListo = ok; const sc = document.createElement('script');
+          sc.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(gkey) + '&callback=__gmListo&language=es&region=EC';
+          sc.onerror = () => ko(new Error('Google Maps no cargó (revisa la clave de navegador)')); document.head.appendChild(sc); });
+      }
+    } else {
+      if(!document.querySelector('link[href*="leaflet"]')){ const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l); }
+      await _cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js');
+    }
   }catch(err){ cont.innerHTML = '<div class="card" style="color:#dc2626">No se pudo cargar el mapa: '+e(err.message)+'</div>'; return; }
   let provs = [];
   try{ const r = await fetch('/api/mapa/provincias'); const d = await r.json(); if(d.ok) provs = d.provincias; }catch(err){}
@@ -4046,12 +4058,30 @@ async function renderMapas(){
       </div>
     </div>
     <div id="mapa-div" style="height:calc(100vh - 250px);min-height:420px;border-radius:12px;overflow:hidden;border:1px solid var(--border)"></div>`;
-  if(window._mapaObj){ try{ window._mapaObj.remove(); }catch(x){} }
-  const map = L.map('mapa-div'); window._mapaObj = map;
-  // Mapa base de CARTO (los servidores de OpenStreetMap bloquean apps como esta)
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    maxZoom: 20, subdomains: 'abcd', referrerPolicy: 'strict-origin-when-cross-origin',
-    attribution: '© OpenStreetMap · © CARTO' }).addTo(map);
+  // Adaptador: el mismo dibujo sirve para Google Maps y para Leaflet
+  const M = (() => {
+    const div = document.getElementById('mapa-div');
+    if(gkey){
+      const map = new google.maps.Map(div, { center: { lat: -0.2, lng: -78.5 }, zoom: 11, mapTypeControl: false, streetViewControl: false, clickableIcons: false });
+      const iw = new google.maps.InfoWindow();
+      return {
+        punto(lat, lng, col, r, op, html){ const m = new google.maps.Marker({ position: { lat, lng }, map,
+            icon: { path: google.maps.SymbolPath.CIRCLE, scale: r, fillColor: col, fillOpacity: op, strokeColor: '#fff', strokeWeight: 1 } });
+          m.addListener('click', () => { iw.setContent(html); iw.open({ map, anchor: m }); }); },
+        zona(pts, col, html){ const pg = new google.maps.Polygon({ paths: pts.map(p => ({ lat: p[0], lng: p[1] })), strokeColor: col, strokeWeight: 1.5, fillColor: col, fillOpacity: 0.12, map });
+          pg.addListener('click', ev => { iw.setContent(html); iw.setPosition(ev.latLng); iw.open({ map }); }); },
+        ajustar(b){ if(!b.length) return; const bb = new google.maps.LatLngBounds(); b.forEach(p => bb.extend({ lat: p[0], lng: p[1] })); map.fitBounds(bb, 20); }
+      };
+    }
+    if(window._mapaObj){ try{ window._mapaObj.remove(); }catch(x){} }
+    const map = L.map(div); window._mapaObj = map;
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles © Esri' }).addTo(map);
+    return {
+      punto(lat, lng, col, r, op, html){ L.circleMarker([lat, lng], { radius: r, color: '#fff', weight: 1, fillColor: col, fillOpacity: op }).addTo(map).bindPopup(html); },
+      zona(pts, col, html){ L.polygon(pts, { color: col, weight: 1.5, fillColor: col, fillOpacity: 0.12 }).addTo(map).bindTooltip(html, { sticky: true }); },
+      ajustar(b){ if(b.length) map.fitBounds(b, { padding: [20, 20] }); }
+    };
+  })();
   // Zonas: contorno de las clientas de cada sector (3 o más), del color de su asesora
   if(window._mapaZonas !== false){
     const grupos = {};
@@ -4059,23 +4089,22 @@ async function renderMapas(){
     Object.entries(grupos).forEach(([k, l]) => {
       const col = color(asesoraDe(l[0]));
       const h = _hull(l.map(p => [p.lat, p.lng]));
-      if(h.length >= 3) L.polygon(h, { color: col, weight: 1.5, fillColor: col, fillOpacity: 0.12 }).addTo(map)
-        .bindTooltip(`<b>${e(k.split('|')[1])}</b> · ${l.length}${asesoraDe(l[0]) ? ' · ' + e(asesoraDe(l[0])) : ''}`, { sticky: true });
+      if(h.length >= 3) M.zona(h, col, `<b>${e(k.split('|')[1])}</b> · ${l.length}${asesoraDe(l[0]) ? ' · ' + e(asesoraDe(l[0])) : ''}`);
     });
   }
   const bounds = [];
   d.pines.forEach(p => {
     const a = asesoraDe(p), col = color(a);
     bounds.push([p.lat, p.lng]);
-    L.circleMarker([p.lat, p.lng], { radius: p.cliente_id ? 6 : 4, color: '#fff', weight: 1, fillColor: col, fillOpacity: p.cliente_id ? 0.95 : 0.6 }).addTo(map)
-      .bindPopup(`<div style="font-size:12px;line-height:1.45;min-width:180px"><b>${e(p.titulo)}</b>${p.marca?' <span style="color:#7c3aed;font-size:10px;font-weight:700">'+e(p.marca)+'</span>':''}
+    M.punto(p.lat, p.lng, col, p.cliente_id ? 6 : 4, p.cliente_id ? 0.95 : 0.6,
+      `<div style="font-size:12px;line-height:1.45;min-width:180px"><b>${e(p.titulo)}</b>${p.marca?' <span style="color:#7c3aed;font-size:10px;font-weight:700">'+e(p.marca)+'</span>':''}
         ${p.cliente_nombre ? `<br>Clienta: <b>${e(p.cliente_nombre)}</b>` : '<br><span style="color:#9ca3af">Sin clienta emparejada</span>'}
         ${p.asesora_clienta ? `<br>Asesora de la clienta: ${e(corto(p.asesora_clienta))}` : ''}
         ${p.sector ? `<br>Sector: <b>${e(p.sector)}</b>${p.asesora_sector && p.asesora_sector.length ? ' → ' + e(p.asesora_sector.map(corto).join(', ')) : ' <span style="color:#b45309">(sin asesora asignada)</span>'}` : '<br><span style="color:#9ca3af">Sin sector</span>'}
         ${p.nota ? `<br><span style="color:#6b7280;white-space:pre-line">${e(p.nota).substring(0,150)}</span>` : ''}
         <br><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank">Abrir en Google Maps</a></div>`);
   });
-  if(bounds.length) map.fitBounds(bounds, { padding: [20, 20] });
+  M.ajustar(bounds);
 }
 
 // ─── ASIGNACIÓN DE PROVINCIAS (GIRAS): columna por asesora, editable admin/jefa ──

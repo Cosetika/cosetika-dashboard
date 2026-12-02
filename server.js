@@ -12363,6 +12363,13 @@ function metricasImportacion(r){
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
+  // Clave de Google Maps para el navegador (restringida al sitio de la app en Google Cloud,
+  // por eso se puede entregar al navegador). Si no existe, el mapa usa un fondo alterno.
+  if (urlPath === '/api/mapa/config' && req.method === 'GET') {
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({ ok:true, google_key: String(process.env.GOOGLE_MAPS_BROWSER_KEY || '').trim() || null }));
+    return;
+  }
   // Provincias que tienen pines ubicados (para el selector del mapa)
   if (urlPath === '/api/mapa/provincias' && req.method === 'GET') {
     try {
