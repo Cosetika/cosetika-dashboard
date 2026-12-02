@@ -12254,7 +12254,7 @@ function metricasImportacion(r){
     const indice = new Map();
     cands.forEach((c, k) => c.toks.forEach(t => { if (!indice.has(t)) indice.set(t, []); indice.get(t).push(k); }));
     const porTel = new Map(); cands.forEach(c => { if (c.tel) porTel.set(c.tel, c); });
-    const pines = (await pool.query(`SELECT id, titulo, nota, provincia FROM mapa_pines WHERE COALESCE(match_tipo,'') <> 'manual'`)).rows;
+    const pines = (await pool.query(`SELECT id, titulo, nota, provincia FROM mapa_pines WHERE COALESCE(match_tipo,'') NOT IN ('manual','telefono') AND COALESCE(geo_estado,'') <> 'app'`)).rows;
     let seg = 0, dud = 0, nin = 0;
     for (const p of pines) {
       const lineas = String(p.nota || '').split(/\n/).map(x => x.trim()).filter(Boolean);
@@ -12298,7 +12298,7 @@ function metricasImportacion(r){
     try {
       const r = await pool.query(`SELECT lista, provincia, marca, COUNT(*)::int total,
           COUNT(*) FILTER (WHERE lat IS NOT NULL)::int ubicados, COUNT(*) FILTER (WHERE geo_estado='fallo')::int sin_ubicar,
-          COUNT(*) FILTER (WHERE match_tipo IN ('seguro','manual') AND cliente_id IS NOT NULL)::int emparejados,
+          COUNT(*) FILTER (WHERE match_tipo IN ('seguro','manual','telefono') AND cliente_id IS NOT NULL)::int emparejados,
           COUNT(*) FILTER (WHERE match_tipo='dudoso')::int dudosos, COUNT(*) FILTER (WHERE match_tipo='ninguno' OR (match_tipo='manual' AND cliente_id IS NULL))::int sin_clienta
         FROM mapa_pines GROUP BY 1,2,3 ORDER BY 4 DESC`);
       res.writeHead(200,{'Content-Type':'application/json'});
@@ -12313,7 +12313,7 @@ function metricasImportacion(r){
       const f = q.get('filtro') || 'dudoso';
       if (f === 'dudoso') cond.push(`match_tipo='dudoso'`);
       else if (f === 'ninguno') cond.push(`(match_tipo='ninguno' OR (match_tipo='manual' AND cliente_id IS NULL))`);
-      else if (f === 'emparejados') cond.push(`match_tipo IN ('seguro','manual') AND cliente_id IS NOT NULL`);
+      else if (f === 'emparejados') cond.push(`match_tipo IN ('seguro','manual','telefono') AND cliente_id IS NOT NULL`);
       else if (f === 'sin_ubicar') cond.push(`lat IS NULL`);
       if (q.get('lista')) { par.push(q.get('lista')); cond.push(`lista = $${par.length}`); }
       const r = await pool.query(`SELECT id, lista, provincia, titulo, nota, url, lat, lng, geo_estado, geo_direccion, cliente_id, cliente_nombre, match_tipo, match_score, candidatos
@@ -12460,8 +12460,8 @@ function metricasImportacion(r){
         const base = await mcyBaseSQL();
         const r = await pool.query(`${base.sql} SELECT nombre, asesora FROM base WHERE id = $3`, base.params.concat([cid]));
         if (!r.rows.length) throw new Error('Clienta no encontrada');
-        if (!alc.todo && String(r.rows[0].asesora||'').toUpperCase() !== String(alc.nombre||'').toUpperCase()) throw new Error('Esta clienta no es tuya');
         nombre = r.rows[0].nombre;
+        b._propia = alc.todo || String(r.rows[0].asesora||'').toUpperCase() === String(alc.nombre||'').toUpperCase();
       }
       // Si la clienta ya fue mapeada desde la app, se mueve ese punto (no se duplica)
       let id = null;
@@ -12477,13 +12477,46 @@ function metricasImportacion(r){
       }
       // Sector detectado → etiqueta de la clienta, solo si no tenía sector
       const ciu = geoLimpio(b.ciudad), sec = geoLimpio(b.sector);
-      if (cid && !cid.startsWith('ctf:') && provincia && ciu) {
+      if (cid && !cid.startsWith('ctf:') && provincia && ciu && b._propia !== false) {
         await pool.query(`INSERT INTO mcy_etiquetas (cliente_id, provincia, ciudad, sector, actualizado_por, actualizado_at) VALUES ($1,$2,$3,$4,$5,NOW())
           ON CONFLICT (cliente_id) DO UPDATE SET provincia=$2, ciudad=$3, sector=$4, actualizado_por=$5, actualizado_at=NOW()
           WHERE COALESCE(mcy_etiquetas.sector,'') = ''`, [cid, provincia, ciu, sec || null, 'mapa · ' + quien]);
       }
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, id, nombre }));
     } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Buscar una clienta por su CELULAR (Mercately y, si no, Contifico). Es la forma segura
+  // de conectar un punto del mapa con la clienta.
+  async function clientaPorTelefono(tel){
+    const tn = telNorm(tel); if (!tn || tn.length < 8) return null;
+    const b = await mcyBaseSQL();
+    const r = await pool.query(`${b.sql} SELECT id, nombre, asesora, telefono FROM base WHERE tel_norm = $3 LIMIT 1`, b.params.concat([tn]));
+    if (r.rows.length) return { ...r.rows[0], fuente: 'mercately' };
+    const mapa = await mapaCategoriasKey();
+    const c = await pool.query(`SELECT p.id, p.nombre, p.categoria, p.telefonos FROM contifico_tel t JOIN contifico_personas p ON p.id = t.persona_id WHERE t.tel_norm = $1 LIMIT 1`, [tn]);
+    if (c.rows.length) return { id: 'ctf:' + c.rows[0].id, nombre: c.rows[0].nombre, asesora: mapa[catKey(c.rows[0].categoria)] || 'Sin asesora', telefono: c.rows[0].telefonos, fuente: 'contifico' };
+    return null;
+  }
+  if (urlPath === '/api/mapa/por-telefono' && req.method === 'GET') {
+    try {
+      const c = await clientaPorTelefono(urlObj.searchParams.get('tel'));
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clienta: c }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Conectar un punto ya existente (de las listas de Google) con su clienta, por celular
+  if (/^\/api\/mapa\/pin\/\d+\/conectar$/.test(urlPath) && req.method === 'POST') {
+    try {
+      const id = parseInt(urlPath.split('/')[4]);
+      const b = await bodyJSON(req);
+      const c = await clientaPorTelefono(b.telefono);
+      if (!c) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:false, no_existe:true, error:'Ese celular no está en Mercately ni en Contifico' })); return; }
+      const quien = (req.sesion && req.sesion.nombre) || '';
+      await pool.query(`UPDATE mapa_pines SET cliente_id=$2, cliente_nombre=$3, match_tipo='telefono', match_score=1, creado_por=COALESCE(creado_por,$4), actualizado_at=NOW() WHERE id=$1`,
+        [id, c.id, String(c.nombre||'').substring(0,300), quien]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clienta: c }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
   // Provincias que tienen pines ubicados (para el selector del mapa)
