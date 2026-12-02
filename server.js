@@ -1855,9 +1855,10 @@ async function pagoInfoDeOrdenWoo(o, base){
     info.campos.push({ k: k.replace(/^_+/, ''), v });
   });
   const esTransfer = /transfer|bacs|deposit|banco|bank/i.test(info.pasarela) && !/tarjeta|card|nuvei|paymentez/i.test(info.pasarela);
-  if (!esTransfer && base) {
+  if (!esTransfer && base && !wooPausado()) {
     try {
       const r = await fetch(`${base.url}/wp-json/wc/v3/orders/${encodeURIComponent(o.id)}/notes?consumer_key=${encodeURIComponent(base.ck)}&consumer_secret=${encodeURIComponent(base.cs)}`, { headers:{ 'Accept':'application/json' } });
+      wooMarcar429(r);
       if (r.ok) {
         const notas = await r.json();
         (Array.isArray(notas) ? notas : []).forEach(n => {
@@ -1870,6 +1871,15 @@ async function pagoInfoDeOrdenWoo(o, base){
   }
   return (info.transaction_id || info.campos.length || info.notas.length) ? info : null;
 }
+
+// ─── FRENO CONTRA EL LÍMITE DE WOOCOMMERCE (HTTP 429) ───────────────────────────
+// La web (cosetika.com) corta si se le hacen demasiadas consultas seguidas. Si responde
+// 429, las tareas AUTOMÁTICAS se pausan 15 minutos; las que pide una persona (prefactura,
+// diagnóstico) siguen intentando. Además, cada pedido se revisa como máximo cada 30 min.
+let WOO_PAUSA_HASTA = 0;
+const WOO_REVISADO = new Map();        // numero → última vez que se pidió a WooCommerce
+function wooPausado(){ return Date.now() < WOO_PAUSA_HASTA; }
+function wooMarcar429(resp){ if (resp && resp.status === 429) { WOO_PAUSA_HASTA = Date.now() + 15 * 60 * 1000; console.log('⏸ WooCommerce devolvió 429: tareas automáticas en pausa 15 min'); return true; } return false; }
 
 async function completarPedidosDesdeWoo(limite = 25){
   const WOO_URL0 = (process.env.WOO_URL || '').trim();
@@ -1891,8 +1901,13 @@ async function completarPedidosDesdeWoo(limite = 25){
     let actualizados = 0;
     for (const row of r.rows) {
       const num = row.numero_pedido;
+      if (wooPausado()) break;
+      const ult = WOO_REVISADO.get(num);
+      if (ult && Date.now() - ult < 30 * 60 * 1000) continue;
+      WOO_REVISADO.set(num, Date.now());
       try {
         const resp = await fetch(`${WOO_URL}/wp-json/wc/v3/orders/${encodeURIComponent(num)}?consumer_key=${encodeURIComponent(CK)}&consumer_secret=${encodeURIComponent(CS)}`, { headers:{'Accept':'application/json'} });
+        if (wooMarcar429(resp)) break;
         if (!resp.ok) continue;
         const orden = await resp.json();
         const ced = cedulaDesdeOrdenWoo(orden);
@@ -1951,12 +1966,14 @@ async function sincronizarPedidosDesdeWoo(horas = 48){
   const CK = process.env.WOO_CK || process.env.WC_CONSUMER_KEY || '';
   const CS = process.env.WOO_CS || process.env.WC_CONSUMER_SECRET || '';
   if (!WOO_URL || !CK || !CS) { WOO_PEDIDOS_ESTADO = { ...WOO_PEDIDOS_ESTADO, ultimo: new Date().toISOString(), ok:false, error:'Faltan credenciales de WooCommerce' }; return WOO_PEDIDOS_ESTADO; }
+  if (wooPausado()) { WOO_PEDIDOS_ESTADO = { ...WOO_PEDIDOS_ESTADO, ultimo: new Date().toISOString(), ok:false, error:'WooCommerce pidió esperar (429); se reintenta solo' }; return WOO_PEDIDOS_ESTADO; }
   try {
     const desde = new Date(Date.now() - horas * 3600 * 1000).toISOString().substring(0, 19);
     const ordenes = [];
-    for (let pag = 1; pag <= 5; pag++) {
+    for (let pag = 1; pag <= 3; pag++) {
       const url = `${WOO_URL}/wp-json/wc/v3/orders?after=${encodeURIComponent(desde)}&per_page=50&page=${pag}&orderby=date&order=desc&consumer_key=${encodeURIComponent(CK)}&consumer_secret=${encodeURIComponent(CS)}`;
       const r = await fetch(url, { headers: { 'Accept':'application/json' } });
+      if (wooMarcar429(r)) throw new Error('WooCommerce pidió esperar (429); se reintenta en 15 min');
       if (!r.ok) throw new Error('WooCommerce respondió HTTP ' + r.status);
       const lista = await r.json();
       if (!Array.isArray(lista)) throw new Error('Respuesta inesperada de WooCommerce');
@@ -2018,11 +2035,11 @@ async function sincronizarPedidosDesdeWoo(horas = 48){
   }
   return WOO_PEDIDOS_ESTADO;
 }
-setTimeout(() => sincronizarPedidosDesdeWoo().catch(e => console.error(e)), 20 * 1000);
-setInterval(() => sincronizarPedidosDesdeWoo().catch(e => console.error(e)), 60 * 1000);
+setTimeout(() => sincronizarPedidosDesdeWoo(24).catch(e => console.error(e)), 20 * 1000);
+setInterval(() => sincronizarPedidosDesdeWoo(24).catch(e => console.error(e)), 3 * 60 * 1000);
 
-setTimeout(() => completarPedidosDesdeWoo(20).catch(e=>console.error(e)), 60 * 1000);
-setInterval(() => completarPedidosDesdeWoo(20).catch(e=>console.error(e)), 60 * 1000);
+setTimeout(() => completarPedidosDesdeWoo(5).catch(e=>console.error(e)), 90 * 1000);
+setInterval(() => completarPedidosDesdeWoo(5).catch(e=>console.error(e)), 5 * 60 * 1000);
 
 // ─── CRÉDITO DE CLIENTES (cupo y días) desde Contifico ──────────────────────
 let CREDITO_CACHE = {};
@@ -5840,7 +5857,15 @@ const server = http.createServer(async (req, res) => {
       if (ped.prefactura_doc) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:true, ya_existia:true, prefactura: ped.prefactura_doc})); return; }
 
       // 1) Pedido completo desde WooCommerce (SKU, cédula y montos confiables)
-      const wooResp = await fetch(`${WOO_URL}/wp-json/wc/v3/orders/${encodeURIComponent(numero)}?consumer_key=${encodeURIComponent(WOO_CK)}&consumer_secret=${encodeURIComponent(WOO_CS)}`, { headers: { 'Accept': 'application/json' } });
+      const urlOrden = `${WOO_URL}/wp-json/wc/v3/orders/${encodeURIComponent(numero)}?consumer_key=${encodeURIComponent(WOO_CK)}&consumer_secret=${encodeURIComponent(WOO_CS)}`;
+      let wooResp = await fetch(urlOrden, { headers: { 'Accept': 'application/json' } });
+      // 429 = la web pide esperar: se pausan las tareas automáticas y se reintenta 2 veces
+      for (let k = 0; k < 2 && wooResp.status === 429; k++) {
+        wooMarcar429(wooResp);
+        await new Promise(z => setTimeout(z, 5000 * (k + 1)));
+        wooResp = await fetch(urlOrden, { headers: { 'Accept': 'application/json' } });
+      }
+      if (wooResp.status === 429) throw new Error('La web (WooCommerce) está limitando las consultas por un momento. Intenta de nuevo en 2 o 3 minutos.');
       if (!wooResp.ok) throw new Error('WooCommerce respondió ' + wooResp.status + ' al pedir el pedido ' + numero);
       const orden = await wooResp.json();
 
