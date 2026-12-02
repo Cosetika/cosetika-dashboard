@@ -4329,6 +4329,11 @@ async function initDB() {
         actualizado_por VARCHAR(120), actualizado_at TIMESTAMP DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_mcyet_ciudad ON mcy_etiquetas(ciudad);
+      -- Centro y tamaño aproximado de cada sector (Google), para pintarlo en el mapa
+      ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
+      ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
+      ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS radio_m INTEGER;
+      ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS geo_estado VARCHAR(20);
       -- Pines importados de las listas de Google Maps (Takeout) y su clienta
       CREATE TABLE IF NOT EXISTS mapa_pines (
         id SERIAL PRIMARY KEY, lista VARCHAR(120), provincia VARCHAR(60), marca VARCHAR(40),
@@ -12368,6 +12373,52 @@ function metricasImportacion(r){
   if (urlPath === '/api/mapa/config' && req.method === 'GET') {
     res.writeHead(200,{'Content-Type':'application/json'});
     res.end(JSON.stringify({ ok:true, google_key: String(process.env.GOOGLE_MAPS_BROWSER_KEY || '').trim() || null }));
+    return;
+  }
+  // Sectores de una provincia con su ubicación y la(s) asesora(s) asignada(s)
+  if (urlPath === '/api/mapa/sectores' && req.method === 'GET') {
+    try {
+      const provincia = geoProv(urlObj.searchParams.get('provincia') || 'PICHINCHA');
+      const r = await pool.query(`SELECT g.ciudad, g.sector, g.lat, g.lng, g.radio_m, g.geo_estado,
+          COALESCE((SELECT array_agg(a.asesora ORDER BY a.asesora) FROM asesor_lugares a
+                     WHERE a.provincia = g.provincia AND a.ciudad = g.ciudad AND a.sector = g.sector), '{}') AS asesoras
+        FROM geo_lugares g WHERE g.provincia = $1 AND g.sector <> '' ORDER BY g.ciudad, g.sector`, [provincia]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, sectores: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Ubicar con Google los sectores que aún no tienen punto (centro + radio aproximado)
+  if (urlPath === '/api/mapa/ubicar-sectores' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const KEY = String(process.env.GOOGLE_MAPS_API_KEY || '').trim();
+      if (!KEY) throw new Error('Falta GOOGLE_MAPS_API_KEY en Railway');
+      const b = await bodyJSON(req).catch(() => ({}));
+      const provincia = geoProv(b.provincia || 'PICHINCHA');
+      const r = await pool.query(`SELECT id, ciudad, sector FROM geo_lugares WHERE provincia=$1 AND sector <> '' AND lat IS NULL`, [provincia]);
+      let ok = 0, fallos = [];
+      for (const g of r.rows) {
+        try {
+          const resp = await fetch('https://places.googleapis.com/v1/places:searchText', { method:'POST',
+            headers: { 'Content-Type':'application/json', 'X-Goog-Api-Key': KEY, 'X-Goog-FieldMask': 'places.location,places.viewport,places.displayName' },
+            body: JSON.stringify({ textQuery: String(g.sector).split(':')[0] + ', ' + g.ciudad + ', Ecuador', languageCode:'es', regionCode:'EC', maxResultCount: 1 }) });
+          const j = await resp.json().catch(() => ({}));
+          if (j.error) throw new Error(j.error.message || 'Google no respondió');
+          const x = (j.places || [])[0];
+          if (!x || !x.location) { fallos.push(g.sector); await pool.query(`UPDATE geo_lugares SET geo_estado='fallo' WHERE id=$1`, [g.id]); continue; }
+          let radio = 900;
+          if (x.viewport && x.viewport.low && x.viewport.high) {
+            const dLat = (x.viewport.high.latitude - x.viewport.low.latitude) * 111000;
+            const dLng = (x.viewport.high.longitude - x.viewport.low.longitude) * 111000;
+            radio = Math.round(Math.min(2500, Math.max(350, Math.sqrt(dLat*dLat + dLng*dLng) / 2)));
+          }
+          await pool.query(`UPDATE geo_lugares SET lat=$2, lng=$3, radio_m=$4, geo_estado='google' WHERE id=$1`, [g.id, x.location.latitude, x.location.longitude, radio]);
+          ok++;
+        } catch(e) { if (/API key|permission|denied/i.test(e.message)) throw e; fallos.push(g.sector); }
+        await new Promise(z => setTimeout(z, 100));
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, ubicados: ok, fallos }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
   // Provincias que tienen pines ubicados (para el selector del mapa)
