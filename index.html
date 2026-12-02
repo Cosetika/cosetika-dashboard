@@ -4019,10 +4019,11 @@ async function renderMapas(){
   if(!provs.length){ cont.innerHTML = '<div class="card" style="font-size:13px;color:var(--muted)">Todavía no hay pines ubicados. Súbelos en Clientes → Base de Datos → "Pines de Google Maps".</div>'; return; }
   const prov = (window._mapaProv && provs.some(p => p.provincia === window._mapaProv)) ? window._mapaProv : provs[0].provincia;
   window._mapaProv = prov;
-  const modo = window._mapaModo || 'sector';
   let d = null;
   try{ const r = await fetch('/api/mapa/pines?provincia=' + encodeURIComponent(prov)); d = await r.json(); if(!d.ok) throw new Error(d.error||'error'); }
   catch(err){ cont.innerHTML = '<div class="card" style="color:#dc2626">'+e(err.message)+'</div>'; return; }
+  // Si todavía ninguna clienta tiene sector, se empieza coloreando por la asesora de la clienta
+  const modo = window._mapaModo || (d.pines.some(p => p.sector) ? 'sector' : 'clienta');
   const corto = n => String(n||'').split(',')[0].trim();
   const asesoraDe = p => modo === 'sector' ? (p.asesora_sector && p.asesora_sector.length ? corto(p.asesora_sector[0]) : '') : (p.asesora_clienta && p.asesora_clienta !== 'Sin asesora' ? corto(p.asesora_clienta) : '');
   const nombres = [...new Set(d.pines.map(asesoraDe).filter(Boolean))].sort();
@@ -4047,7 +4048,10 @@ async function renderMapas(){
     <div id="mapa-div" style="height:calc(100vh - 250px);min-height:420px;border-radius:12px;overflow:hidden;border:1px solid var(--border)"></div>`;
   if(window._mapaObj){ try{ window._mapaObj.remove(); }catch(x){} }
   const map = L.map('mapa-div'); window._mapaObj = map;
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  // Mapa base de CARTO (los servidores de OpenStreetMap bloquean apps como esta)
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    maxZoom: 20, subdomains: 'abcd', referrerPolicy: 'strict-origin-when-cross-origin',
+    attribution: '© OpenStreetMap · © CARTO' }).addTo(map);
   // Zonas: contorno de las clientas de cada sector (3 o más), del color de su asesora
   if(window._mapaZonas !== false){
     const grupos = {};
