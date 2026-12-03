@@ -1956,6 +1956,12 @@ async function completarPedidosDesdeWoo(limite = 25){
 // 48 horas y los que no estén en la app se agregan (con push de "Nuevo pedido"). Los que
 // ya están no se tocan (ni facturado ni prefactura). El correo sigue funcionando como
 // respaldo; los dos usan el número de pedido, así que nunca se duplica.
+// Capital de cada provincia (respaldo para ubicar sectores cuando la ciudad aún no tiene ninguno)
+const PROV_CAPITAL_COORD = { 'PICHINCHA':{lat:-0.1807,lng:-78.4678}, 'GUAYAS':{lat:-2.1700,lng:-79.9224}, 'AZUAY':{lat:-2.9006,lng:-79.0045}, 'TUNGURAHUA':{lat:-1.2491,lng:-78.6168},
+  'CHIMBORAZO':{lat:-1.6636,lng:-78.6546}, 'LOJA':{lat:-3.9931,lng:-79.2042}, 'IMBABURA':{lat:0.3517,lng:-78.1223}, 'CARCHI':{lat:0.8119,lng:-77.7173}, 'COTOPAXI':{lat:-0.9352,lng:-78.6155},
+  'LOS RÍOS':{lat:-1.8022,lng:-79.5344}, 'MANABÍ':{lat:-1.0546,lng:-80.4545}, 'EL ORO':{lat:-3.2581,lng:-79.9554}, 'ESMERALDAS':{lat:0.9682,lng:-79.6517}, 'SANTO DOMINGO':{lat:-0.2530,lng:-79.1754},
+  'PASTAZA':{lat:-1.4924,lng:-78.0024}, 'NAPO':{lat:-0.9938,lng:-77.8129}, 'SUCUMBÍOS':{lat:0.0847,lng:-76.8828}, 'ORELLANA':{lat:-0.4625,lng:-76.9842}, 'MORONA SANTIAGO':{lat:-2.3087,lng:-78.1114},
+  'ZAMORA CHINCHIPE':{lat:-4.0692,lng:-78.9567}, 'BOLÍVAR':{lat:-1.5905,lng:-79.0024}, 'CAÑAR':{lat:-2.7397,lng:-78.8486}, 'SANTA ELENA':{lat:-2.2262,lng:-80.8587}, 'GALÁPAGOS':{lat:-0.7393,lng:-90.3138} };
 let PINES_JOB = { enCurso:false, total:0, hechos:0, ok:0, fallos:0, error:null };
 let WOO_PEDIDOS_ESTADO = { ultimo: null, ok: null, nuevos: 0, revisados: 0, error: null };
 const WOO_ESTADOS_IGNORADOS = new Set(['pending','failed','cancelled','refunded','checkout-draft','trash','draft']);
@@ -12468,6 +12474,32 @@ function metricasImportacion(r){
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
+  const distKm = (a, b, c, d) => { const r = Math.PI/180, x = (d-b)*r*Math.cos((a+c)/2*r), y = (c-a)*r; return Math.sqrt(x*x+y*y)*6371; };
+  // Centro de referencia de cada ciudad: la mediana de sus sectores ubicados (no se deja
+  // engañar por uno mal ubicado); si no tiene ninguno, la capital de la provincia.
+  async function centrosCiudades(provincia){
+    const r = await pool.query(`SELECT ciudad, lat, lng FROM geo_lugares WHERE provincia=$1 AND sector <> '' AND lat IS NOT NULL`, [provincia]);
+    const por = {}; r.rows.forEach(x => { (por[x.ciudad] = por[x.ciudad] || []).push(x); });
+    const med = a => { const s2 = a.slice().sort((p,q)=>p-q); return s2[Math.floor(s2.length/2)]; };
+    const out = {}; Object.entries(por).forEach(([c, l]) => { out[c] = { lat: med(l.map(x => x.lat)), lng: med(l.map(x => x.lng)) }; });
+    const cap = PROV_CAPITAL_COORD[provincia];
+    const ciudades = (await pool.query(`SELECT DISTINCT ciudad FROM geo_lugares WHERE provincia=$1`, [provincia])).rows.map(x => x.ciudad);
+    ciudades.forEach(c => { if (!out[c] && cap) out[c] = cap; });
+    return out;
+  }
+  // Mover a mano el centro de un sector (tocando el mapa)
+  if (urlPath === '/api/mapa/sector-punto' && req.method === 'POST') {
+    if (bloquearSiNoAdmin(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      const provincia = geoProv(b.provincia), lat = parseFloat(b.lat), lng = parseFloat(b.lng);
+      if (!provincia || !isFinite(lat) || !isFinite(lng)) throw new Error('Datos incompletos');
+      const r = await pool.query(`UPDATE geo_lugares SET lat=$4, lng=$5, radio_m=COALESCE(radio_m, 900), geo_estado='manual' WHERE provincia=$1 AND ciudad=$2 AND sector=$3`,
+        [provincia, geoLimpio(b.ciudad), geoLimpio(b.sector), lat, lng]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok: r.rowCount > 0 }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
   // Ubicar con Google los sectores que aún no tienen punto (centro + radio aproximado)
   if (urlPath === '/api/mapa/ubicar-sectores' && req.method === 'POST') {
     if (bloquearSiNoAdmin(req, res)) return;
@@ -12476,13 +12508,20 @@ function metricasImportacion(r){
       if (!KEY) throw new Error('Falta GOOGLE_MAPS_API_KEY en Railway');
       const b = await bodyJSON(req).catch(() => ({}));
       const provincia = geoProv(b.provincia || 'PICHINCHA');
-      const r = await pool.query(`SELECT id, ciudad, sector FROM geo_lugares WHERE provincia=$1 AND sector <> '' AND lat IS NULL`, [provincia]);
+      // Sectores ubicados a más de 30 km del resto de su ciudad están mal (Google encontró un
+      // barrio con el mismo nombre en otra ciudad): se borran para volver a buscarlos
+      const ref = await centrosCiudades(provincia);
+      const todos = (await pool.query(`SELECT id, ciudad, lat, lng FROM geo_lugares WHERE provincia=$1 AND sector <> '' AND lat IS NOT NULL`, [provincia])).rows;
+      for (const g of todos) { const c = ref[g.ciudad]; if (c && distKm(g.lat, g.lng, c.lat, c.lng) > 30) await pool.query(`UPDATE geo_lugares SET lat=NULL, lng=NULL, geo_estado=NULL WHERE id=$1`, [g.id]); }
+      const r = await pool.query(`SELECT id, ciudad, sector FROM geo_lugares WHERE provincia=$1 AND sector <> '' AND lat IS NULL AND COALESCE(geo_estado,'') <> 'manual'`, [provincia]);
       let ok = 0, fallos = [];
       for (const g of r.rows) {
         try {
           const resp = await fetch('https://places.googleapis.com/v1/places:searchText', { method:'POST',
             headers: { 'Content-Type':'application/json', 'X-Goog-Api-Key': KEY, 'X-Goog-FieldMask': 'places.location,places.viewport,places.displayName' },
-            body: JSON.stringify({ textQuery: String(g.sector).split(':')[0] + ', ' + g.ciudad + ', Ecuador', languageCode:'es', regionCode:'EC', maxResultCount: 1 }) });
+            body: JSON.stringify(Object.assign({ textQuery: String(g.sector).split(':')[0] + ', ' + g.ciudad + ', Ecuador', languageCode:'es', regionCode:'EC', maxResultCount: 1 },
+              // Solo se aceptan resultados dentro de unos 25 km del centro de su ciudad
+              ref[g.ciudad] ? { locationRestriction: { rectangle: { low: { latitude: ref[g.ciudad].lat - 0.23, longitude: ref[g.ciudad].lng - 0.23 }, high: { latitude: ref[g.ciudad].lat + 0.23, longitude: ref[g.ciudad].lng + 0.23 } } } } : {})) });
           const j = await resp.json().catch(() => ({}));
           if (j.error) throw new Error(j.error.message || 'Google no respondió');
           const x = (j.places || [])[0];
