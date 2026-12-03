@@ -1026,7 +1026,7 @@ async function renderNsos(){
         ${(window.usuarioActual||{}).rol==='admin'?`<button id="nso-config-btn" onclick="toggleConfigNso()" style="padding:9px 14px;background:${window._nsoModoConfig?'#fef2f2':'white'};color:${window._nsoModoConfig?'#dc2626':'var(--text)'};border:1px solid ${window._nsoModoConfig?'#fca5a5':'var(--border)'};border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-settings" style="margin-right:5px"></i>${window._nsoModoConfig?'Salir de configurar':'Configurar'}</button>`:''}
         <input type="file" id="file-cert-nso" accept="application/pdf" multiple style="display:none" onchange="subirCertificadosNso(this)">
         <button onclick="document.getElementById('file-cert-nso').click()" style="padding:9px 14px;background:white;color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-file-upload" style="margin-right:5px"></i>Subir certificado</button>
-        <button onclick="window.open('/api/nsos/descargar','_blank')" style="padding:9px 14px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-download" style="margin-right:5px"></i>Descargar Excel</button>
+        ${puedeDescargar() ? `<button onclick="window.open('/api/nsos/descargar','_blank')" style="padding:9px 14px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-download" style="margin-right:5px"></i>Descargar Excel</button>` : ''}
       </div>
     </div>
     <div id="nsos-status" style="font-size:12px;color:var(--muted);margin-bottom:10px"></div>
@@ -1496,7 +1496,7 @@ async function renderBodegas(){
           </select>
         </label>`:`<span style="font-size:12px;color:var(--muted)">Provisión: ${data.dias_provision||15} días</span>`}
         <button id="bod-bajo-btn" onclick="window._bodSoloBajo=!window._bodSoloBajo;pintarBodegas(document.getElementById('bod-buscar')?.value||'');this.style.background=window._bodSoloBajo?'#fef2f2':'white';this.style.color=window._bodSoloBajo?'#dc2626':'var(--text)';this.style.borderColor=window._bodSoloBajo?'#fca5a5':'var(--border)'" style="padding:9px 14px;background:${window._bodSoloBajo?'#fef2f2':'white'};color:${window._bodSoloBajo?'#dc2626':'var(--text)'};border:1px solid ${window._bodSoloBajo?'#fca5a5':'var(--border)'};border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-alert-triangle" style="margin-right:5px"></i>Stock bajo</button>
-        <button onclick="window.open('/api/bodegas-excel?marca='+encodeURIComponent(window._bodMarcaSel||'TODAS'),'_blank')" style="padding:9px 14px;background:white;color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-download" style="margin-right:5px"></i>Descargar Excel</button>
+        ${puedeDescargar() ? `<button onclick="window.open('/api/bodegas-excel?marca='+encodeURIComponent(window._bodMarcaSel||'TODAS'),'_blank')" style="padding:9px 14px;background:white;color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-download" style="margin-right:5px"></i>Descargar Excel</button>` : ''}
         <button id="bod-sync-btn" onclick="actualizarBodegasAhora()" ${data.sync&&data.sync.enCurso?'disabled':''} style="padding:9px 16px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-refresh" style="margin-right:5px"></i>Actualizar ahora</button>
       </div>
     </div>
@@ -2145,7 +2145,7 @@ async function renderArticulos(){
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:10px">
       <div style="font-size:16px;font-weight:600"><i class="ti ti-box-seam" style="margin-right:8px;color:var(--brown)"></i>Artículos y suministros de oficina</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button onclick="window.open('/api/articulos-excel','_blank')" style="padding:9px 14px;background:white;color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-download" style="margin-right:5px"></i>Descargar Excel</button>
+        ${puedeDescargar() ? `<button onclick="window.open('/api/articulos-excel','_blank')" style="padding:9px 14px;background:white;color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-download" style="margin-right:5px"></i>Descargar Excel</button>` : ''}
         <button onclick="window._artRevisionModo=${enRevision?'false':'true'};renderArticulos()" style="padding:9px 14px;background:${enRevision?'#fef2f2':'#1a1108'};color:${enRevision?'#dc2626':'white'};border:1px solid ${enRevision?'#fca5a5':'#1a1108'};border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-${enRevision?'x':'clipboard-check'}" style="margin-right:5px"></i>${enRevision?'Cancelar revisión':'Revisión de fin de mes'}</button>
         <button onclick="toggleFormArticulo()" style="padding:9px 14px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-plus" style="margin-right:5px"></i>Nuevo artículo</button>
       </div>
@@ -3066,9 +3066,9 @@ function renderInventarioContenido(data, marca){
         <button onclick="window._invOrden='cobertura';renderInventario()" style="padding:4px 10px;font-size:11px;border-radius:6px;border:1px solid ${orden==='cobertura'?'var(--brown)':'var(--border)'};background:${orden==='cobertura'?'#f7f0ea':'white'};cursor:pointer;font-weight:${orden==='cobertura'?'600':'400'}">Cobertura ↑</button>
         <button onclick="window._invOrden='nombre';renderInventario()" style="padding:4px 10px;font-size:11px;border-radius:6px;border:1px solid ${orden==='nombre'?'var(--brown)':'var(--border)'};background:${orden==='nombre'?'#f7f0ea':'white'};cursor:pointer;font-weight:${orden==='nombre'?'600':'400'}">Nombre</button>
       </div>
-      <button onclick="descargarInventarioExcel('${marca}','${fechaCorteFmt}')" style="padding:6px 12px;font-size:12px;border-radius:8px;border:1px solid var(--border);background:white;cursor:pointer;display:flex;align-items:center;gap:6px">
+      ${puedeDescargar() ? `<button onclick="descargarInventarioExcel('${marca}','${fechaCorteFmt}')" style="padding:6px 12px;font-size:12px;border-radius:8px;border:1px solid var(--border);background:white;cursor:pointer;display:flex;align-items:center;gap:6px">
         <i class="ti ti-download" style="font-size:13px"></i> Descargar Excel
-      </button>
+      </button>` : ''}
     </div>
 
     <div style="border:1px solid var(--border);border-radius:12px;overflow:hidden">
@@ -3176,6 +3176,7 @@ async function actualizarProyeccionAhora(){
 }
 
 function descargarInventarioExcel(marca, fechaCorteFmt){
+  if(!puedeDescargar()) return _sinPermisoDescarga();
   const lista = window._invListaActual || [];
   if(lista.length===0 || typeof XLSX==='undefined') return;
   const mesesSel = window._invMesesSel || 12;
@@ -4240,7 +4241,7 @@ async function renderMapas(){
       <div style="display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border)">
         <b style="font-size:13px">Sectores de ${e(prov)}</b>
         <input placeholder="Buscar sector o asesora…" oninput="mapaFiltrarTabla(this.value)" style="margin-left:auto;padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;width:220px">
-        <button onclick="mapaExcelSectores()" style="padding:6px 12px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer"><i class="ti ti-file-spreadsheet" style="margin-right:4px;color:#15803d"></i>Excel</button>
+        ${puedeDescargar() ? `<button onclick="mapaExcelSectores()" style="padding:6px 12px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;cursor:pointer"><i class="ti ti-file-spreadsheet" style="margin-right:4px;color:#15803d"></i>Excel</button>` : ''}
       </div>
       <div style="max-height:360px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12px" id="mapa-tabla">
         <thead><tr style="background:#faf9f8;position:sticky;top:0"><th style="padding:7px 12px;text-align:left">Sector</th><th style="padding:7px;text-align:left">Ciudad</th><th style="padding:7px;text-align:left">Asesora que lo cubre</th><th style="padding:7px 12px;text-align:right">Clientas mapeadas</th></tr></thead>
@@ -4353,6 +4354,7 @@ function mapaCentrarEnMi(){
   }, err => alert('No se pudo leer la ubicación (' + (err.message || 'permiso negado') + '). Activa la ubicación del navegador.'), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
 }
 function mapaExcelSectores(){
+  if(!puedeDescargar()) return _sinPermisoDescarga();
   const d = window._mapaExcel; if(!d || !d.filas.length) return alert('No hay sectores para descargar.');
   if(typeof XLSX === 'undefined') return alert('No se pudo cargar el generador de Excel. Recarga la página.');
   const filas = [['Sector','Ciudad','Provincia','Asesora que lo cubre','Clientas mapeadas','Ubicado en el mapa','Latitud','Longitud']];
@@ -7666,6 +7668,10 @@ function imprimirPedido(numero){
 
 // Descarga el comprobante como PDF real. Las librerías se cargan solo al pulsar el botón,
 // para no encarecer el arranque de la app: la mayoría de las veces solo se imprime.
+// Solo el administrador puede descargar información (Excel, listas). Las asesoras no.
+function puedeDescargar(){ return (window.usuarioActual||{}).rol === 'admin'; }
+function _sinPermisoDescarga(){ alert('Solo el administrador puede descargar información de la app.'); }
+
 function _cargarScript(src){
   return new Promise((ok, err)=>{
     if(document.querySelector('script[src="'+src+'"]')) return ok();
@@ -9994,10 +10000,10 @@ async function renderVisitasRealizadas(){
     asesBtns = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;align-items:center;justify-content:space-between">
       <div style="display:flex;gap:6px;flex-wrap:wrap">${activas.map(a=>`<button onclick="window._vlAsesora='${_vlJs(a)}';renderVisitasRealizadas()" style="padding:5px 12px;font-size:11px;border-radius:20px;cursor:pointer;border:0.5px solid ${a===cur?'var(--brown)':'var(--border)'};background:${a===cur?'var(--brown)':'white'};color:${a===cur?'white':'var(--muted)'}">${_vlEsc(a.split(' ')[0])}</button>`).join('')}</div>
       <div style="display:flex;gap:6px;align-items:center">
-        <button onclick="vlExcel()" style="padding:5px 14px;font-size:11px;border-radius:20px;cursor:pointer;border:1px solid var(--border);background:white;color:var(--text);display:flex;align-items:center;gap:5px"><i class="ti ti-file-spreadsheet" style="font-size:12px;color:#15803d"></i>Excel</button>
+        ${puedeDescargar() ? `<button onclick="vlExcel()" style="padding:5px 14px;font-size:11px;border-radius:20px;cursor:pointer;border:1px solid var(--border);background:white;color:var(--text);display:flex;align-items:center;gap:5px"><i class="ti ti-file-spreadsheet" style="font-size:12px;color:#15803d"></i>Excel</button>` : ''}
         ${btnConfig}</div></div>`;
   } else {
-    asesBtns = `<div style="display:flex;justify-content:flex-end;margin-bottom:12px"><button onclick="vlExcel()" style="padding:5px 14px;font-size:11px;border-radius:20px;cursor:pointer;border:1px solid var(--border);background:white;color:var(--text);display:flex;align-items:center;gap:5px"><i class="ti ti-file-spreadsheet" style="font-size:12px;color:#15803d"></i>Excel</button></div>`;
+    asesBtns = `<div style="display:flex;justify-content:flex-end;margin-bottom:12px">${puedeDescargar() ? `<button onclick="vlExcel()" style="padding:5px 14px;font-size:11px;border-radius:20px;cursor:pointer;border:1px solid var(--border);background:white;color:var(--text);display:flex;align-items:center;gap:5px"><i class="ti ti-file-spreadsheet" style="font-size:12px;color:#15803d"></i>Excel</button>` : ''}</div>`;
   }
   const recientes = [...visitasDB].filter(v => rol==='asesora' ? v.asesora===cur : true).sort((a,b)=>new Date(b.fecha)-new Date(a.fecha)).slice(0,10);
   const histHtml = recientes.length ? recientes.map(v=>`<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:0.5px solid var(--border);font-size:12px"><i class="ti ti-${v.tipo==='provincia'?'world':'map-pin'}" style="color:#A0684A;font-size:14px;flex-shrink:0"></i><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_vlEsc(v.lugar)}</span><span style="font-size:10px;padding:2px 8px;border-radius:10px;background:rgba(160,104,74,0.12);color:#A0684A">${_vlEsc(String(v.asesora||'').split(' ')[0])}</span><span style="color:var(--muted);font-size:11px;min-width:65px;text-align:right">${fmtFecha(v.fecha)}</span></div>`).join('') : '<p style="font-size:12px;color:var(--muted)">Sin visitas registradas</p>';
@@ -10071,6 +10077,7 @@ async function vlAbrirLugar(provincia, ciudad, sector, tipo){
 
 // Excel: todas las ciudades y sectores que cubre cada asesora (la asesora solo las suyas)
 function vlExcel(){
+  if(!puedeDescargar()) return _sinPermisoDescarga();
   if(typeof XLSX === 'undefined') return alert('No se pudo cargar el generador de Excel. Recarga la página.');
   const usuario = window.usuarioActual || {};
   let lug = (window._vlLugares || []).slice();
@@ -11738,9 +11745,9 @@ async function renderComprasClientes(){
             <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:0.8px">Venta sin IVA</div>
             <div style="font-size:20px;font-weight:800;color:var(--brown)">${money(d.subtotal)}</div>
           </div>
-          <button onclick="window.open('/api/compras-clientes?anio=${cfg.anio}&minimo=${cfg.minimo}&excel=1','_blank')"
+          ${puedeDescargar() ? `<button onclick="window.open('/api/compras-clientes?anio=${cfg.anio}&minimo=${cfg.minimo}&excel=1','_blank')"
             style="padding:9px 16px;background:var(--brown);color:white;border:none;border-radius:9px;font-size:13px;cursor:pointer;font-weight:500;display:inline-flex;align-items:center;gap:6px">
-            <i class="ti ti-file-spreadsheet" style="font-size:15px"></i>Descargar Excel</button>
+            <i class="ti ti-file-spreadsheet" style="font-size:15px"></i>Descargar Excel</button>` : ''}
         </div>
       </div>
     </div>
@@ -15424,7 +15431,7 @@ async function mcySdVer(){
         <tbody>${d.muestra.map(x=>`<tr style="border-top:0.5px solid var(--border)"><td style="padding:5px 8px;font-weight:500">${e(x.nombre)}<div style="font-size:10px;color:var(--muted)">${e(String(x.asesora||'').split(',')[0])}</div></td><td style="padding:5px 8px;color:var(--muted)">${e(x.direccion)}</td><td style="padding:5px 8px;white-space:nowrap"><b>${e(x.sector)}</b>${x.seguro?'':' <span style="font-size:9px;color:#b45309">(parcial)</span>'}</td></tr>`).join('')}</tbody></table></div>
         ${d.con_propuesta > d.muestra.length ? `<div style="font-size:10px;color:var(--muted);margin-top:4px">Se muestran ${d.muestra.length} de ${d.con_propuesta}; el Excel trae todas.</div>` : ''}` : ''}
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap">
-        <a href="/api/base/sector-direccion?provincia=${encodeURIComponent(prov)}&excel=1" style="padding:7px 13px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;color:var(--text);text-decoration:none"><i class="ti ti-file-spreadsheet" style="margin-right:4px;color:#15803d"></i>Descargar Excel</a>
+        ${puedeDescargar() ? `<a href="/api/base/sector-direccion?provincia=${encodeURIComponent(prov)}&excel=1" style="padding:7px 13px;border:1px solid var(--border);background:white;border-radius:8px;font-size:12px;color:var(--text);text-decoration:none"><i class="ti ti-file-spreadsheet" style="margin-right:4px;color:#15803d"></i>Descargar Excel</a>` : ''}
         ${d.seguras ? `<button onclick="mcySdAplicar('${e(prov)}',true,${d.seguras})" style="padding:7px 13px;border:1px solid #15803d;background:white;color:#15803d;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600">Aplicar solo las de nombre completo (${d.seguras})</button>` : ''}
         ${d.con_propuesta ? `<button onclick="mcySdAplicar('${e(prov)}',false,${d.con_propuesta})" style="padding:7px 13px;border:none;background:#15803d;color:white;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600">Aplicar todas (${d.con_propuesta})</button>` : ''}
       </div>`;
@@ -17409,7 +17416,7 @@ async function renderComisiones(){
       <span style="font-size:12px;font-weight:600;color:var(--brown)">s/IVA ${fmt(totalSinIvaGlobal)}</span>
       <span style="font-size:12px;color:var(--muted)">·</span>
       <span style="font-size:12px;font-weight:600">c/IVA ${fmt(totalConIvaGlobal)}</span>
-      <button onclick="exportarComisionesExcel()" style="margin-left:auto;padding:6px 13px;font-size:12px;font-weight:600;border:1px solid var(--brown);background:var(--brown);color:white;border-radius:8px;cursor:pointer;white-space:nowrap"><i class="ti ti-file-spreadsheet" style="margin-right:5px"></i>Descargar Excel</button>
+      ${puedeDescargar() ? `<button onclick="exportarComisionesExcel()" style="margin-left:auto;padding:6px 13px;font-size:12px;font-weight:600;border:1px solid var(--brown);background:var(--brown);color:white;border-radius:8px;cursor:pointer;white-space:nowrap"><i class="ti ti-file-spreadsheet" style="margin-right:5px"></i>Descargar Excel</button>` : ''}
     </div>
 
     ${equipos.length > 1 ? `
@@ -17470,6 +17477,7 @@ async function renderComisiones(){
 // Arma un .xlsx de verdad con SheetJS (ya cargado en la página): una hoja por equipo,
 // una para las bonificaciones administrativas y otra para las ventas fuera de equipo.
 function exportarComisionesExcel(){
+  if(!puedeDescargar()) return _sinPermisoDescarga();
   const D = window._comExport;
   if(!D){ alert('Abre el reporte antes de exportarlo.'); return; }
   if(typeof XLSX === 'undefined'){ alert('No se pudo cargar el generador de Excel. Revisa tu conexión.'); return; }

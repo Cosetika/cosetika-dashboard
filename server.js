@@ -4837,9 +4837,26 @@ async function protegerPeticion(req, res, urlPath){
       return true;
     }
   }
+  // DESCARGAS: ningún Excel ni exportación sale de la app si no es un administrador. Se
+  // revisa aquí, en un solo lugar, para que ninguna ruta nueva se escape: cualquier
+  // pedido con ?excel=1 o a una ruta de descarga queda bloqueado para los demás roles.
+  if (s.rol !== 'admin') {
+    let pideExcel = false;
+    try { const q = new URL(req.url, 'http://x').searchParams; pideExcel = q.get('excel') === '1' || q.get('descargar') === '1' && /^\/api\/backup/.test(urlPath); } catch(e) {}
+    if (pideExcel || RUTAS_DESCARGA.some(re => re.test(urlPath))) {
+      res.writeHead(403, {'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:false, error:'Solo el administrador puede descargar información de la app.', ruta: urlPath }));
+      return true;
+    }
+  }
   req.sesion = s;
   return false;
 }
+// Rutas que entregan archivos con datos (Excel, respaldos). Solo admin.
+const RUTAS_DESCARGA = [
+  /^\/api\/nsos\/descargar/, /^\/api\/bodegas-excel/, /^\/api\/articulos-excel/, /^\/api\/pines\/excel/,
+  /^\/api\/backup/, /-excel(\/|$)/, /\/excel(\/|$)/, /\/descargar(\/|$)/
+];
 
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, 'http://localhost');
