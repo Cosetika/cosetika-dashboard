@@ -4371,6 +4371,9 @@ async function initDB() {
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS radio_m INTEGER;
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS geo_estado VARCHAR(20);
       ALTER TABLE mapa_pines ADD COLUMN IF NOT EXISTS creado_por VARCHAR(255);
+      -- Zona de la ciudad en la que está cada sector (Norte … Sur), para repartir sectores
+      ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS zona VARCHAR(20);
+      ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS zona_auto BOOLEAN DEFAULT false;
       -- Pines importados de las listas de Google Maps (Takeout) y su clienta
       CREATE TABLE IF NOT EXISTS mapa_pines (
         id SERIAL PRIMARY KEY, lista VARCHAR(120), provincia VARCHAR(60), marca VARCHAR(40),
@@ -12192,7 +12195,7 @@ function metricasImportacion(r){
   }
   if (urlPath === '/api/geo' && req.method === 'GET') {
     try {
-      const r = await pool.query(`SELECT provincia, ciudad, sector FROM geo_lugares ORDER BY provincia, ciudad, sector`);
+      const r = await pool.query(`SELECT provincia, ciudad, sector, zona, zona_auto FROM geo_lugares ORDER BY provincia, ciudad, sector`);
       const n = await pool.query(`SELECT provincia, ciudad, COALESCE(sector,'') AS sector, COUNT(*)::int n FROM mcy_etiquetas WHERE ciudad IS NOT NULL GROUP BY 1,2,3`);
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, lugares: r.rows, uso: n.rows, provincias: PROVINCIAS_NOMBRE }));
@@ -12875,6 +12878,47 @@ function metricasImportacion(r){
       const r = await pool.query(`${b.sql} SELECT nombre, asesora, sector, telefono FROM base WHERE ${cond} ORDER BY asesora, nombre LIMIT 500`, par);
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, clientes: r.rows }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // ─── ZONA DEL SECTOR (Norte, Norte centro, Centro, Sur centro, Sur) ───────────
+  const ZONAS = ['Norte','Norte centro','Centro','Sur centro','Sur'];
+  if (urlPath === '/api/geo/zona' && req.method === 'POST') {
+    try {
+      if (!(await puedeEditarLugares(req))) { res.writeHead(403,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:'Sin permiso'})); return; }
+      const b = await bodyJSON(req);
+      const zona = ZONAS.includes(b.zona) ? b.zona : null;
+      const r = await pool.query(`UPDATE geo_lugares SET zona=$4, zona_auto=false WHERE provincia=$1 AND ciudad=$2 AND sector=$3`,
+        [geoProv(b.provincia), geoLimpio(b.ciudad), geoLimpio(b.sector), zona]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok: r.rowCount > 0, zona }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // Zonas automáticas: con la ubicación de cada sector, la ciudad se parte de norte a sur
+  // en 5 franjas iguales. Solo llena los sectores sin zona o con zona automática; las que
+  // se pusieron a mano no se tocan.
+  if (urlPath === '/api/geo/zonas-auto' && req.method === 'POST') {
+    try {
+      if (!(await puedeEditarLugares(req))) { res.writeHead(403,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:'Sin permiso'})); return; }
+      const b = await bodyJSON(req);
+      const provincia = geoProv(b.provincia);
+      const r = await pool.query(`SELECT id, ciudad, lat, zona, zona_auto FROM geo_lugares WHERE provincia=$1 AND sector <> '' AND lat IS NOT NULL`, [provincia]);
+      const por = {}; r.rows.forEach(x => { (por[x.ciudad] = por[x.ciudad] || []).push(x); });
+      let n = 0;
+      for (const [ciudad, l] of Object.entries(por)) {
+        if (l.length < 3) continue;
+        const lats = l.map(x => x.lat).sort((a,b) => a-b);
+        // Sin los extremos (algún sector mal ubicado) para que las franjas sean realistas
+        const lo = lats[Math.floor(lats.length * 0.03)], hi = lats[Math.ceil(lats.length * 0.97) - 1];
+        const paso = (hi - lo) / 5 || 1;
+        for (const x of l) {
+          if (x.zona && !x.zona_auto) continue;
+          const k = Math.min(4, Math.max(0, Math.floor((hi - x.lat) / paso)));      // más al norte = latitud mayor
+          await pool.query(`UPDATE geo_lugares SET zona=$2, zona_auto=true WHERE id=$1`, [x.id, ZONAS[k]]); n++;
+        }
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asignadas: n }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
 

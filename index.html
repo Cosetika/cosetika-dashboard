@@ -10159,11 +10159,19 @@ function vlRenderProvincias(puedeEditar){
   const ciudades = [...new Set((g.ciudades[prov]||[]).concat(lug.filter(l => l.provincia === prov).map(l => l.ciudad)))]
     .sort((a,b) => lug.filter(l => l.provincia===prov && l.ciudad===b).length - lug.filter(l => l.provincia===prov && l.ciudad===a).length || a.localeCompare(b,'es'));
   const conteo = window._vlConteo || {};
+  const ZONAS = ['Norte','Norte centro','Centro','Sur centro','Sur'];
+  const zonaDe = (c, sct) => (g.zona || {})[prov + '|' + c + '|' + sct] || null;
   const fila = (c, sct, esCiudad) => {
     const n = ases.filter(a => cubre(a, c, sct)).length;
+    const z = esCiudad ? null : zonaDe(c, sct);
+    const celdaZona = esCiudad ? '<td style="background:#f7f3ee"></td>' : `<td style="padding:3px 6px">${puedeEditar
+      ? `<select onchange="vlZona(this,'${e(String(c).replace(/'/g,''))}','${e(String(sct).replace(/'/g,''))}')" style="font-size:11px;padding:3px 5px;border:1px solid ${z ? 'var(--border)' : '#fcd34d'};border-radius:6px;background:${z ? (z.auto ? '#f8fafc' : 'white') : '#fffbeb'};color:${z && z.auto ? '#64748b' : 'var(--text)'}" title="${z && z.auto ? 'Zona calculada por la ubicación (puedes cambiarla)' : ''}">
+          <option value="">— zona —</option>${ZONAS.map(x => `<option ${z && z.zona === x ? 'selected' : ''}>${x}</option>`).join('')}</select>`
+      : (z ? e(z.zona) : '')}</td>`;
     const cli = (conteo[prov + '|' + c + '|' + sct] || {}).total || 0;
     return `<tr style="border-top:0.5px solid var(--border);background:${esCiudad ? '#f7f3ee' : 'white'}">
       <td style="padding:6px 12px;position:sticky;left:0;background:${esCiudad ? '#f7f3ee' : 'white'};${esCiudad ? 'font-weight:700' : 'padding-left:26px'}">${esCiudad ? '<i class="ti ti-building-community" style="color:var(--brown);margin-right:5px"></i>' + e(c) + ' <span style="font-size:10px;font-weight:400;color:var(--muted)">ciudad entera (gira)</span>' : e(sct)}</td>
+      ${celdaZona}
       ${ases.map(a => { const on = cubre(a, c, sct);
         return `<td style="text-align:center;padding:4px 6px">${puedeEditar
           ? `<input type="checkbox" ${on ? 'checked' : ''} onchange="vlCubrir(this,'${e(String(a).replace(/'/g,''))}','${e(String(c).replace(/'/g,''))}','${e(String(sct).replace(/'/g,''))}')" style="accent-color:#A0684A;width:16px;height:16px;cursor:pointer">`
@@ -10171,8 +10179,17 @@ function vlRenderProvincias(puedeEditar){
       <td class="vl-n" style="text-align:center;padding:4px 8px;font-weight:700;color:${n ? (n > 1 ? '#b45309' : '#15803d') : '#dc2626'}">${n || 'Nadie'}</td>
       <td style="text-align:right;padding:4px 12px;color:var(--muted)">${cli || ''}</td></tr>`;
   };
-  const cuerpo = ciudades.map(c => fila(c, '', true) + (g.sectores[prov + '|' + c] || []).concat(lug.filter(l => l.provincia===prov && l.ciudad===c && l.sector).map(l => l.sector))
-      .filter((x, i, arr) => arr.indexOf(x) === i).sort((a,b) => a.localeCompare(b,'es')).map(sct => fila(c, sct, false)).join('')).join('');
+  // Dentro de cada ciudad, los sectores agrupados por zona (Norte → Sur, y al final los sin zona)
+  const cuerpo = ciudades.map(c => {
+    const secs = (g.sectores[prov + '|' + c] || []).concat(lug.filter(l => l.provincia===prov && l.ciudad===c && l.sector).map(l => l.sector))
+      .filter((x, i, arr) => arr.indexOf(x) === i).sort((a,b) => a.localeCompare(b,'es'));
+    const grupos = ZONAS.concat(['']).map(zn => [zn, secs.filter(sct => ((zonaDe(c, sct) || {}).zona || '') === zn)]).filter(([, l]) => l.length);
+    const hayZonas = grupos.some(([zn]) => zn);
+    return fila(c, '', true) + grupos.map(([zn, l]) =>
+      (hayZonas ? `<tr><td colspan="${ases.length + 4}" style="padding:5px 12px 3px 18px;font-size:10px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:${zn ? '#7c4a2d' : '#b45309'};background:#fdfaf6;border-top:1px solid var(--border)">${zn ? e(zn) : 'Sin zona'} · ${l.length} sector${l.length===1?'':'es'}</td></tr>` : '')
+      + l.map(sct => fila(c, sct, false)).join('')).join('');
+  }).join('');
+  const sinZona = ciudades.reduce((a, c) => a + (g.sectores[prov + '|' + c] || []).filter(sct => !zonaDe(c, sct)).length, 0);
   document.getElementById('visitas-content').innerHTML = `
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
       <button onclick="window._vlVista='';renderVisitasRealizadas()" style="padding:5px 14px;font-size:11px;border-radius:20px;cursor:pointer;border:1px solid var(--border);background:white"><i class="ti ti-arrow-left" style="margin-right:4px"></i>Por asesora</button>
@@ -10180,15 +10197,37 @@ function vlRenderProvincias(puedeEditar){
         ${provs.map(p => `<option value="${e(p)}" ${p===prov?'selected':''}>${e(p)}${conLug(p) ? '' : ' (sin asignar)'}</option>`).join('')}</select>
       <span style="font-size:11px;color:var(--muted)">${puedeEditar ? 'Marca quién cubre cada sector o ciudad: se guarda al instante y se ve en el botón de cada asesora.' : 'Solo lectura.'}
         <span style="color:#dc2626;font-weight:600">Nadie</span> = sin cubrir · <span style="color:#b45309;font-weight:600">2+</span> = repetido</span>
+      ${puedeEditar && sinZona ? `<button onclick="vlZonasAuto(this)" style="margin-left:auto;padding:6px 12px;border:1px solid #2563eb;background:white;color:#2563eb;border-radius:8px;font-size:11px;font-weight:600;cursor:pointer">Poner zonas automáticas (${sinZona} sin zona)</button>` : ''}
     </div>
     <div class="card" style="padding:0;overflow:auto;max-height:calc(100vh - 200px)">
       <table style="border-collapse:collapse;font-size:12px;min-width:100%">
         <thead><tr style="background:#faf9f8;position:sticky;top:0;z-index:2">
           <th style="text-align:left;padding:8px 12px;position:sticky;left:0;background:#faf9f8;min-width:240px">Cantón / sector</th>
+          <th style="text-align:left;padding:8px 6px;font-size:11px">Zona</th>
           ${ases.map(a => `<th style="padding:8px 6px;font-size:11px;white-space:nowrap">${e(corto(a).split(' ')[0])}<div style="font-size:9px;font-weight:400;color:var(--muted)">${e(corto(a).split(' ').slice(1).join(' '))}</div></th>`).join('')}
           <th style="padding:8px;font-size:11px">Cubren</th><th style="padding:8px 12px;font-size:11px;text-align:right">Clientas</th></tr></thead>
-        <tbody>${cuerpo || `<tr><td colspan="${ases.length + 3}" style="padding:20px;color:var(--muted)">Esta provincia no tiene ciudades en el catálogo.</td></tr>`}</tbody>
+        <tbody>${cuerpo || `<tr><td colspan="${ases.length + 4}" style="padding:20px;color:var(--muted)">Esta provincia no tiene ciudades en el catálogo.</td></tr>`}</tbody>
       </table></div>`;
+}
+async function vlZona(sel, ciudad, sector){
+  try{
+    const r = await fetch('/api/geo/zona', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ provincia: window._vlProv, ciudad, sector, zona: sel.value }) });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error || 'No se guardó');
+    const k = window._vlProv + '|' + ciudad + '|' + sector;
+    if(d.zona) window._geo.zona[k] = { zona: d.zona, auto: false }; else delete window._geo.zona[k];
+    vlRenderProvincias(true);                 // se reagrupa
+  }catch(err){ alert('No se pudo guardar la zona: ' + err.message); }
+}
+async function vlZonasAuto(btn){
+  if(!confirm('¿Poner la zona de los sectores según su ubicación en el mapa?\n\nCada ciudad se parte de norte a sur en 5 franjas: Norte, Norte centro, Centro, Sur centro y Sur. Solo se llenan los que no tienen zona (o la tenían automática); las que pusiste a mano no se tocan. Los sectores que aún no están ubicados en el mapa quedan sin zona.')) return;
+  btn.disabled = true; btn.textContent = 'Calculando…';
+  try{
+    const r = await fetch('/api/geo/zonas-auto', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ provincia: window._vlProv }) });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error || 'error');
+    await mcyCargarGeo();
+    alert('Listo: ' + d.asignadas + ' sectores con zona. Revísalas y corrige las que no cuadren.');
+    vlRenderProvincias(true);
+  }catch(err){ alert('No se pudo: ' + err.message); btn.disabled = false; }
 }
 async function vlCubrir(chk, asesora, ciudad, sector){
   const on = chk.checked; chk.disabled = true;
@@ -15007,9 +15046,10 @@ window._mcyF = window._mcyF || { q:'', provincia:'', asesora:'', ciudad:'', sect
 async function mcyCargarGeo(){
   try{ const r = await fetch('/api/geo', { cache:'no-store' }); const d = await r.json();
     if(d && d.ok){
-      const g = { provincias: d.provincias || [], ciudades: {}, sectores: {}, uso: {} };
+      const g = { provincias: d.provincias || [], ciudades: {}, sectores: {}, uso: {}, zona: {} };
       d.lugares.forEach(l => {
         const kc = l.provincia + '|' + l.ciudad;
+        if(l.sector && l.zona) g.zona[kc + '|' + l.sector] = { zona: l.zona, auto: !!l.zona_auto };
         if(!l.sector){ (g.ciudades[l.provincia] = g.ciudades[l.provincia] || []).push(l.ciudad); g.sectores[kc] = g.sectores[kc] || []; }
         else (g.sectores[kc] = g.sectores[kc] || []).push(l.sector);
       });
