@@ -4212,6 +4212,19 @@ async function renderMapas(){
   sectores.forEach(x => { x._lejos = x.lat != null && _cen[x.ciudad] && _km(x.lat, x.lng, _cen[x.ciudad].lat, _cen[x.ciudad].lng) > 30; });
   const secLejos = sectores.filter(x => x._lejos);
   const secUbic = sectores.filter(x => x.lat != null && !x._lejos), secSin = sectores.filter(x => x.lat == null && x.geo_estado !== 'fallo');
+  // Sectores que Google dejó en el MISMO punto (no encontró el barrio exacto): se tapaban
+  // unos a otros en el mapa. Se separan un poco alrededor de ese punto para que todos se
+  // vean, y se avisa para corregirlos con "Mover".
+  const secMismoPunto = [];
+  { const usados = new Set();
+    secUbic.forEach((x, i) => {
+      if(usados.has(i)) return;
+      const grupo = [i]; secUbic.forEach((y, j) => { if(j > i && !usados.has(j) && _km(x.lat, x.lng, y.lat, y.lng) < 0.06) grupo.push(j); });
+      if(grupo.length < 2) return;
+      grupo.forEach((k, n) => { usados.add(k); const t = n / grupo.length * 2 * Math.PI, z = secUbic[k];
+        z._origLat = z.lat; z._origLng = z.lng; z.lat += 0.0013 * Math.sin(t); z.lng += 0.0013 * Math.cos(t); z._mismoPunto = true; });
+      secMismoPunto.push(grupo.map(k => secUbic[k].sector));
+    }); }
   const verSectores = movil ? !!window._mapaSecMovil : true;
   window._mapaSectores = secUbic;
 
@@ -4241,8 +4254,10 @@ async function renderMapas(){
   window._mapaExcel = { prov, filas: sectores.concat(ciudadesZ.map(c => ({ ...c, sector: 'Toda la ciudad' , _ref: c }))).map(x => ({ sector: x.sector, ciudad: x.ciudad, asesoras: (x.asesoras||[]).map(corto).join(', '),
     clientas: x.lat != null ? (enSector.get(x._ref || x) || 0) : 0, lat: x.lat, lng: x.lng, ubicado: x.lat != null ? 'Sí' : 'No' })) };
 
-  // Colores: "sectores" = un color distinto por sector · "asesoras" = color de quien lo cubre
-  const modo = window._mapaColor || 'sectores';
+  // Vista: "sectores" = un color distinto por sector · "asesoras" = color de quien lo cubre
+  // · "zonas" = la ciudad dividida en franjas
+  window._mapaZonasVer = window._mapaColor === 'zonas';
+  const modo = window._mapaColor === 'asesoras' ? 'asesoras' : 'sectores';
   const asesorasCubren = [...new Set(secUbic.concat(ciudadesZ).flatMap(x => (x.asesoras||[]).map(corto)))].sort();
   const colAse = n => n ? MAPA_PALETA[asesorasCubren.indexOf(n) % MAPA_PALETA.length] : '#9ca3af';
   const colSec = (x, i) => modo === 'asesoras' ? ((x.asesoras||[]).length ? colAse(corto(x.asesoras[0])) : '#9ca3af') : `hsl(${Math.round(i * 137.508) % 360},68%,48%)`;
@@ -4265,7 +4280,7 @@ async function renderMapas(){
   const tarjetaZonas = !window._mapaZonasVer ? '' : `<div class="card" style="padding:12px 14px;margin-bottom:10px;border:1px solid #ddd6fe">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <b style="font-size:13px;color:#7c3aed"><i class="ti ti-layout-grid" style="margin-right:4px"></i>Zonas</b>
-        <select onchange="window._mapaZonasCiudad=this.value;renderMapas()" style="padding:6px 9px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+        <select onchange="window._mapaZonasCiudad=this.value;window._mapaVista=null;renderMapas()" style="padding:6px 9px;border:1px solid var(--border);border-radius:8px;font-size:12px">
           ${(window._mapaZonasCiudades||[]).map(c => `<option ${c===zCiudad?'selected':''}>${e(c)}</option>`).join('') || '<option>Sin ciudades con 3+ sectores ubicados</option>'}</select>
         <select onchange="window._mapaZonasN=parseInt(this.value);renderMapas()" style="padding:6px 9px;border:1px solid var(--border);border-radius:8px;font-size:12px">
           ${[2,3,4,5,6].map(k => `<option value="${k}" ${k===zN?'selected':''}>${k} zonas</option>`).join('')}</select>
@@ -4292,7 +4307,7 @@ async function renderMapas(){
         ${provs.map(p => `<option value="${e(p.provincia)}" ${p.provincia===prov?'selected':''}>${e(p.provincia)}</option>`).join('')}</select>
       <span style="font-size:12px;color:var(--muted)"><b style="color:var(--text)">${pines.length}</b> clientas</span>
       <label style="font-size:12px;display:flex;align-items:center;gap:4px;margin-left:auto"><input type="checkbox" ${verSectores?'checked':''} onchange="window._mapaSecMovil=this.checked;renderMapas()" style="accent-color:#A0684A"> Sectores</label>
-      <label style="font-size:12px;display:flex;align-items:center;gap:4px"><input type="checkbox" ${window._mapaZonasVer?'checked':''} onchange="window._mapaZonasVer=this.checked;renderMapas()" style="accent-color:#7c3aed"> Zonas</label>
+      <label style="font-size:12px;display:flex;align-items:center;gap:4px"><input type="checkbox" ${window._mapaZonasVer?'checked':''} onchange="window._mapaColor=this.checked?'zonas':'sectores';renderMapas()" style="accent-color:#7c3aed"> Zonas</label>
     </div>
     <div id="mapa-aviso" style="display:none;margin-bottom:8px;padding:8px 12px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;font-size:12px;color:#065f46"></div>
     <div style="position:relative">
@@ -4305,10 +4320,11 @@ async function renderMapas(){
         <select onchange="window._mapaProv=this.value;renderMapas()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-weight:600">
           ${provs.map(p => `<option value="${e(p.provincia)}" ${p.provincia===prov?'selected':''}>${e(p.provincia)}</option>`).join('')}</select>
         <div style="display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden">
-          ${[['sectores','Colores por sector'],['asesoras','Color de la asesora']].map(([k,l]) => `<button onclick="window._mapaColor='${k}';renderMapas()" style="padding:7px 12px;border:none;font-size:12px;cursor:pointer;background:${modo===k?'var(--brown)':'white'};color:${modo===k?'white':'var(--text)'};font-weight:${modo===k?600:400}">${l}</button>`).join('')}
+          ${[['sectores','Sectores'],['asesoras','Asesoras'],['zonas','Zonas']].map(([k,l]) => { const on = (window._mapaColor||'sectores') === k;
+            return `<button onclick="window._mapaColor='${k}';renderMapas()" style="padding:7px 14px;border:none;font-size:12px;cursor:pointer;background:${on?'var(--brown)':'white'};color:${on?'white':'var(--text)'};font-weight:${on?600:400}">${l}</button>`; }).join('')}
         </div>
         <label style="font-size:12px;display:flex;align-items:center;gap:5px"><input type="checkbox" ${window._mapaPuntos!==false?'checked':''} onchange="window._mapaPuntos=this.checked;renderMapas()" style="accent-color:#A0684A"> Clientas</label>
-        <button onclick="window._mapaZonasVer=!window._mapaZonasVer;renderMapas()" style="padding:7px 13px;border:1px solid #7c3aed;background:${window._mapaZonasVer?'#7c3aed':'white'};color:${window._mapaZonasVer?'white':'#7c3aed'};border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-layout-grid" style="margin-right:4px"></i>Zonas</button>
+
         <button onclick="mapaMapear('gps')" style="padding:7px 13px;border:none;background:#15803d;color:white;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-current-location" style="margin-right:4px"></i>Mapear clienta aquí</button>
         <button onclick="mapaMapear('tocar')" style="padding:7px 13px;border:1px solid #15803d;background:white;color:#15803d;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-hand-finger" style="margin-right:4px"></i>Tocar en el mapa</button>
         ${(() => { const nc = (window._mapaCiudadesRaw||[]).filter(c => c.lat == null && c.geo_estado !== 'fallo').length; const n = secSin.length + nc;
@@ -4320,6 +4336,9 @@ async function renderMapas(){
         <span><b>${pines.length - fuera}</b> <span style="color:var(--muted)">dentro de un sector</span></span>
         <span><b>${fuera}</b> <span style="color:var(--muted)">fuera de los sectores</span></span>
       </div>
+      ${secMismoPunto.length ? `<div style="margin-top:10px;padding:8px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:12px;color:#92400e">
+        ⚠ <b>${secMismoPunto.reduce((a,g2)=>a+g2.length,0)}</b> sectores quedaron en el mismo punto que otros (Google no encontró el barrio exacto), así que se veían tapados: ${secMismoPunto.map(g2 => '<b>' + g2.map(e).join(', ') + '</b>').join(' · ')}.
+        Por ahora se muestran juntos, pequeños.${esAdmin ? ' Usa <b>Mover</b> en la tabla para ponerlos en su barrio real.' : ''}</div>` : ''}
       ${secLejos.length ? `<div style="margin-top:10px;padding:8px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:12px;color:#991b1b">
         ⚠ <b>${secLejos.length}</b> sector${secLejos.length===1?'':'es'} quedaron ubicados lejos de su ciudad (Google encontró un barrio con el mismo nombre en otra ciudad): <b>${secLejos.map(x => e(x.sector) + ' (' + e(x.ciudad) + ')').join(', ')}</b>. No se dibujan.
         ${esAdmin ? `<br><button onclick="mapaUbicarSectores(this,'${e(prov)}',${secLejos.length})" style="margin-top:6px;padding:5px 11px;border:none;background:#dc2626;color:white;border-radius:7px;font-size:11px;font-weight:600;cursor:pointer">Volver a buscarlos dentro de su ciudad</button> <span style="font-size:11px">o usa "Mover" en la tabla para ponerlos a mano.</span>` : ''}</div>` : ''}
@@ -4349,7 +4368,7 @@ async function renderMapas(){
             <td style="padding:6px 12px;text-align:right;font-weight:700">${enSector.get(c) || 0}</td></tr>`).join('')}
           ${sectores.slice().sort((a,b) => (enSector.get(b)||0) - (enSector.get(a)||0) || a.sector.localeCompare(b.sector,'es')).map(x => `
           <tr class="mapa-fila" data-q="${e((x.sector + ' ' + x.ciudad + ' ' + (x.asesoras||[]).join(' ')).toUpperCase())}" style="border-top:0.5px solid var(--border);cursor:${x.lat!=null?'pointer':'default'}" ${x.lat!=null?`onclick="mapaIrA(${x.lat},${x.lng})"`:''}>
-            <td style="padding:6px 12px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:${x._col || '#e5e7eb'}"></span>${e(x.sector)}${x.lat==null?' <span style="font-size:10px;color:#b45309">(sin ubicar)</span>':''}${x._lejos?' <span style="font-size:10px;color:#dc2626;font-weight:700">(mal ubicado)</span>':''}
+            <td style="padding:6px 12px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:${x._col || '#e5e7eb'}"></span>${e(x.sector)}${x.lat==null?' <span style="font-size:10px;color:#b45309">(sin ubicar)</span>':''}${x._lejos?' <span style="font-size:10px;color:#dc2626;font-weight:700">(mal ubicado)</span>':''}${x._mismoPunto?' <span style="font-size:10px;color:#b45309;font-weight:700">(mismo punto que otros)</span>':''}
               ${esAdmin ? `<button onclick="event.stopPropagation();mapaMoverSector('${e(String(x.ciudad).replace(/'/g,''))}','${e(String(x.sector).replace(/'/g,''))}')" title="Poner el centro de este sector tocando el mapa" style="margin-left:6px;padding:1px 7px;border:1px solid var(--border);background:white;border-radius:6px;font-size:10px;cursor:pointer">Mover</button>` : ''}</td>
             <td style="padding:6px;color:var(--muted)">${e(x.ciudad)}</td>
             <td style="padding:6px">${(x.asesoras||[]).length ? e(x.asesoras.map(corto).join(', ')) : '<span style="color:#b45309">nadie</span>'}</td>
@@ -4379,6 +4398,7 @@ async function renderMapas(){
             icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 }, label: { text: nombre, fontSize: op.siempre ? '14px' : '11px', fontWeight: '700', color: '#1f2937' } });
           if(!op.siempre) etiquetas.push(et); },
         alTocar(fn){ map.addListener('click', ev => fn(ev.latLng.lat(), ev.latLng.lng())); },
+        recordar(){ map.addListener('idle', () => { const c = map.getCenter(); window._mapaVista = { prov: window._mapaProv, lat: c.lat(), lng: c.lng(), z: map.getZoom() }; }); },
         ir(lat, lng, z){ map.panTo({ lat, lng }); map.setZoom(z || 15); },
         yo(lat, lng, prec){
           if(this._yo){ this._yo.setMap(null); this._yoC && this._yoC.setMap(null); }
@@ -4395,6 +4415,7 @@ async function renderMapas(){
       circulo(lat, lng, radio, col, html, nombre){ L.circle([lat, lng], { radius: radio, color: col, weight: 1.5, fillColor: col, fillOpacity: 0.2 }).addTo(map).bindPopup(html).bindTooltip(nombre); },
       poligono(pts, col, html, nombre, c, op){ op = op || {}; L.polygon(pts, { color: col, weight: op.grueso ? 3 : 1.5, fillColor: col, fillOpacity: op.grueso ? 0.22 : 0.28 }).addTo(map).bindPopup(html).bindTooltip(nombre, op.siempre ? { permanent: true, direction: 'center' } : {}); },
       alTocar(fn){ map.on('click', ev => fn(ev.latlng.lat, ev.latlng.lng)); },
+      recordar(){ map.on('moveend', () => { const c = map.getCenter(); window._mapaVista = { prov: window._mapaProv, lat: c.lat, lng: c.lng, z: map.getZoom() }; }); },
       ir(lat, lng, z){ map.setView([lat, lng], z || 15); },
       yo(lat, lng, prec){ if(this._yo) map.removeLayer(this._yo); this._yo = L.circleMarker([lat, lng], { radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).addTo(map); },
       ajustar(b){ if(b.length) map.fitBounds(b, { padding: [20, 20] }); }
@@ -4436,6 +4457,11 @@ async function renderMapas(){
       M.ir(window._mapaYo.lat, window._mapaYo.lng, 16); M.yo(window._mapaYo.lat, window._mapaYo.lng, window._mapaYo.prec);
     }, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
   }
+  // Al cambiar de botón (Sectores / Asesoras / Zonas, Clientas…) el mapa se queda donde
+  // estaba; solo se vuelve a encuadrar al cambiar de provincia o de ciudad de las zonas.
+  const vistaPrev = window._mapaVista;
+  setTimeout(() => M.recordar(), 600);
+  if(!movil && vistaPrev && vistaPrev.prov === prov){ M.ir(vistaPrev.lat, vistaPrev.lng, vistaPrev.z); return; }
   if(window._mapaZonasVer && zonasR.length){ M.ajustar(zonasR.flatMap(z => z.poly)); return; }
   // Provincia sin puntos todavía: se abre en su capital
   if(!bounds.length){ const c = PROV_CENTRO[prov] || [-1.5, -78.5]; M.ir(c[0], c[1], PROV_CENTRO[prov] ? 12 : 7); }
