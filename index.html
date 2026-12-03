@@ -1495,7 +1495,13 @@ async function renderBodegas(){
             ${[15,10,5].map(dd=>`<option value="${dd}" ${dd===(data.dias_provision||15)?'selected':''}>${dd} días</option>`).join('')}
           </select>
         </label>`:`<span style="font-size:12px;color:var(--muted)">Provisión: ${data.dias_provision||15} días</span>`}
-        <button id="bod-bajo-btn" onclick="window._bodSoloBajo=!window._bodSoloBajo;pintarBodegas(document.getElementById('bod-buscar')?.value||'');this.style.background=window._bodSoloBajo?'#fef2f2':'white';this.style.color=window._bodSoloBajo?'#dc2626':'var(--text)';this.style.borderColor=window._bodSoloBajo?'#fca5a5':'var(--border)'" style="padding:9px 14px;background:${window._bodSoloBajo?'#fef2f2':'white'};color:${window._bodSoloBajo?'#dc2626':'var(--text)'};border:1px solid ${window._bodSoloBajo?'#fca5a5':'var(--border)'};border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-alert-triangle" style="margin-right:5px"></i>Stock bajo</button>
+        <select id="bod-bajo-sel" onchange="window._bodSoloBajo=this.value||false;pintarBodegas(document.getElementById('bod-buscar')?.value||'');this.style.background=this.value?'#fef2f2':'white';this.style.color=this.value?'#dc2626':'var(--text)';this.style.borderColor=this.value?'#fca5a5':'var(--border)'"
+          style="padding:9px 12px;background:${window._bodSoloBajo?'#fef2f2':'white'};color:${window._bodSoloBajo?'#dc2626':'var(--text)'};border:1px solid ${window._bodSoloBajo?'#fca5a5':'var(--border)'};border-radius:8px;font-size:13px;cursor:pointer;font-weight:500">
+          <option value="" ${!window._bodSoloBajo?'selected':''}>Todos los productos</option>
+          <option value="pos" ${window._bodSoloBajo==='pos'?'selected':''}>⚠ Stock bajo en Bodega POS</option>
+          <option value="casa" ${window._bodSoloBajo==='casa'?'selected':''}>⚠ Stock bajo en Bodega Casa</option>
+          <option value="todas" ${window._bodSoloBajo==='todas'||window._bodSoloBajo===true?'selected':''}>⚠ Stock bajo en cualquier bodega</option>
+        </select>
         ${puedeDescargar() ? `<button onclick="window.open('/api/bodegas-excel?marca='+encodeURIComponent(window._bodMarcaSel||'TODAS'),'_blank')" style="padding:9px 14px;background:white;color:var(--text);border:1px solid var(--border);border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-download" style="margin-right:5px"></i>Descargar Excel</button>` : ''}
         <button id="bod-sync-btn" onclick="actualizarBodegasAhora()" ${data.sync&&data.sync.enCurso?'disabled':''} style="padding:9px 16px;background:var(--brown);color:white;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:500"><i class="ti ti-refresh" style="margin-right:5px"></i>Actualizar ahora</button>
       </div>
@@ -1564,9 +1570,15 @@ function pintarBodegas(filtro){
     ? '<span style="color:#ccc">—</span>'
     : `<span style="font-weight:700;color:${enRojo(v,min)?'#dc2626':(!min&&v<=3?'#d97706':'#16a34a')}">${Math.round(v*100)/100}</span>`;
   const esBajo = p => enRojo(p.pos, p.minimo||0) || enRojo(p.casa, p.minimo||0);
-  const productosFinal = window._bodSoloBajo ? productos.filter(esBajo) : productos;
+  // Filtro de stock bajo: en POS, en Casa o en cualquiera. En POS/Casa se ordena por lo
+  // que falta para llegar al mínimo (lo más urgente arriba).
+  const modoBajo = window._bodSoloBajo === true ? 'todas' : (window._bodSoloBajo || '');
+  let productosFinal = productos;
+  if(modoBajo === 'pos') productosFinal = productos.filter(p => enRojo(p.pos, p.minimo||0)).sort((a,b) => ((a.pos||0)-(a.minimo||0)) - ((b.pos||0)-(b.minimo||0)));
+  else if(modoBajo === 'casa') productosFinal = productos.filter(p => enRojo(p.casa, p.minimo||0)).sort((a,b) => ((a.casa||0)-(a.minimo||0)) - ((b.casa||0)-(b.minimo||0)));
+  else if(modoBajo) productosFinal = productos.filter(esBajo);
   if(productosFinal.length === 0){
-    cont.innerHTML = `<div class="card" style="text-align:center;padding:40px 20px;color:var(--muted)"><i class="ti ti-circle-check" style="font-size:36px;opacity:0.35;color:#16a34a"></i><p style="margin-top:10px;font-size:14px">Ningún producto con stock bajo${q||marcaSel!=='TODAS'?' con estos filtros':''}</p></div>`;
+    cont.innerHTML = `<div class="card" style="text-align:center;padding:40px 20px;color:var(--muted)"><i class="ti ti-circle-check" style="font-size:36px;opacity:0.35;color:#16a34a"></i><p style="margin-top:10px;font-size:14px">Ningún producto con stock bajo${modoBajo==='pos'?' en Bodega POS':modoBajo==='casa'?' en Bodega Casa':''}${q||marcaSel!=='TODAS'?' con estos filtros':''}</p></div>`;
     return;
   }
   cont.innerHTML = `
@@ -1598,7 +1610,7 @@ function pintarBodegas(filtro){
       </tbody>
     </table>
   </div>
-  <div style="font-size:11px;color:var(--muted);margin-top:8px">${productosFinal.length} producto${productosFinal.length!==1?'s':''}${window._bodSoloBajo?' con stock bajo':''} · <span style="color:#dc2626">rojo</span> = agotado o bajo el mínimo · mínimo automático = rotación mensual × ${(window._bodData||{}).dias_provision||15} días ÷ 30, por bodega<br>
+  <div style="font-size:11px;color:var(--muted);margin-top:8px">${productosFinal.length} producto${productosFinal.length!==1?'s':''}${modoBajo==='pos'?' con stock bajo en Bodega POS':modoBajo==='casa'?' con stock bajo en Bodega Casa':modoBajo?' con stock bajo':''} · <span style="color:#dc2626">rojo</span> = agotado o bajo el mínimo · mínimo automático = rotación mensual × ${(window._bodData||{}).dias_provision||15} días ÷ 30, por bodega<br>
     rotación = promedio de 3 meses: los 2 cerrados anteriores más el mes en curso proyectado a mes completo</div>`;
 }
 
