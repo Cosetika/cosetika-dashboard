@@ -9993,7 +9993,11 @@ async function renderVisitasRealizadas(){
         <i class="ti ${modo?'ti-x':'ti-settings'}" style="font-size:12px"></i>${modo?'Salir de configuración':'Configurar'}</button>` : '';
     asesBtns = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;align-items:center;justify-content:space-between">
       <div style="display:flex;gap:6px;flex-wrap:wrap">${activas.map(a=>`<button onclick="window._vlAsesora='${_vlJs(a)}';renderVisitasRealizadas()" style="padding:5px 12px;font-size:11px;border-radius:20px;cursor:pointer;border:0.5px solid ${a===cur?'var(--brown)':'var(--border)'};background:${a===cur?'var(--brown)':'white'};color:${a===cur?'white':'var(--muted)'}">${_vlEsc(a.split(' ')[0])}</button>`).join('')}</div>
-      ${btnConfig}</div>`;
+      <div style="display:flex;gap:6px;align-items:center">
+        <button onclick="vlExcel()" style="padding:5px 14px;font-size:11px;border-radius:20px;cursor:pointer;border:1px solid var(--border);background:white;color:var(--text);display:flex;align-items:center;gap:5px"><i class="ti ti-file-spreadsheet" style="font-size:12px;color:#15803d"></i>Excel</button>
+        ${btnConfig}</div></div>`;
+  } else {
+    asesBtns = `<div style="display:flex;justify-content:flex-end;margin-bottom:12px"><button onclick="vlExcel()" style="padding:5px 14px;font-size:11px;border-radius:20px;cursor:pointer;border:1px solid var(--border);background:white;color:var(--text);display:flex;align-items:center;gap:5px"><i class="ti ti-file-spreadsheet" style="font-size:12px;color:#15803d"></i>Excel</button></div>`;
   }
   const recientes = [...visitasDB].filter(v => rol==='asesora' ? v.asesora===cur : true).sort((a,b)=>new Date(b.fecha)-new Date(a.fecha)).slice(0,10);
   const histHtml = recientes.length ? recientes.map(v=>`<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:0.5px solid var(--border);font-size:12px"><i class="ti ti-${v.tipo==='provincia'?'world':'map-pin'}" style="color:#A0684A;font-size:14px;flex-shrink:0"></i><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_vlEsc(v.lugar)}</span><span style="font-size:10px;padding:2px 8px;border-radius:10px;background:rgba(160,104,74,0.12);color:#A0684A">${_vlEsc(String(v.asesora||'').split(' ')[0])}</span><span style="color:var(--muted);font-size:11px;min-width:65px;text-align:right">${fmtFecha(v.fecha)}</span></div>`).join('') : '<p style="font-size:12px;color:var(--muted)">Sin visitas registradas</p>';
@@ -10063,6 +10067,38 @@ async function vlAbrirLugar(provincia, ciudad, sector, tipo){
             + l.map(c => `<div style="font-size:12px;padding:3px 0;border-bottom:0.5px solid #f0ebe5">${e(c.nombre)}${!sector && c.sector ? ' <span style="font-size:10px;color:var(--muted)">· '+e(c.sector)+'</span>' : ''}</div>`).join('')).join('')}</div></details>`
         : '<div style="font-size:11px;color:var(--muted)">Todavía no hay clientas con este '+(sector?'sector':'lugar')+' en la Base de Datos.</div>');
   }catch(err){ caja.innerHTML = '<div style="font-size:11px;color:#dc2626">No se pudo contar: '+e(err.message)+'</div>'; }
+}
+
+// Excel: todas las ciudades y sectores que cubre cada asesora (la asesora solo las suyas)
+function vlExcel(){
+  if(typeof XLSX === 'undefined') return alert('No se pudo cargar el generador de Excel. Recarga la página.');
+  const usuario = window.usuarioActual || {};
+  let lug = (window._vlLugares || []).slice();
+  if(usuario.rol === 'asesora') lug = lug.filter(l => l.asesora === window._vlAsesora);
+  if(!lug.length) return alert('No hay ciudades ni sectores asignados.');
+  const conteo = window._vlConteo || {};
+  const tit = p => String(p||'').charAt(0) + String(p||'').slice(1).toLowerCase();
+  const ult = nombres => { const f = _vlUltima(nombres); return f ? new Date(f).toLocaleDateString('es-EC') : ''; };
+  const corto = n => String(n||'').split(',')[0].trim();
+  lug.sort((a,b) => corto(a.asesora).localeCompare(corto(b.asesora),'es') || a.provincia.localeCompare(b.provincia) || a.ciudad.localeCompare(b.ciudad,'es') || (a.sector||'').localeCompare(b.sector||'','es'));
+  const filas = [['Asesora','Provincia','Ciudad','Sector','Tipo','Clientas etiquetadas','Última visita']];
+  lug.forEach(l => {
+    const k = l.provincia + '|' + l.ciudad + '|' + (l.sector || '');
+    filas.push([corto(l.asesora), tit(l.provincia), l.ciudad, l.sector || '(ciudad entera)', l.sector ? 'Sector' : 'Gira',
+      (conteo[k] || {}).total || 0, l.sector ? ult([l.sector]) : ult([l.ciudad, l.provincia])]);
+  });
+  // Resumen por asesora
+  const res = {};
+  lug.forEach(l => { const a = corto(l.asesora); const r = res[a] = res[a] || { ciudades: new Set(), sectores: 0, giras: 0, clientas: 0 };
+    r.ciudades.add(l.ciudad); if(l.sector) r.sectores++; else r.giras++; r.clientas += (conteo[l.provincia + '|' + l.ciudad + '|' + (l.sector || '')] || {}).total || 0; });
+  const filasR = [['Asesora','Ciudades','Sectores','Ciudades de gira','Clientas etiquetadas']];
+  Object.entries(res).forEach(([a, r]) => filasR.push([a, r.ciudades.size, r.sectores, r.giras, r.clientas]));
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(filas); ws['!cols'] = [{wch:22},{wch:14},{wch:18},{wch:38},{wch:9},{wch:20},{wch:14}];
+  const wr = XLSX.utils.aoa_to_sheet(filasR); wr['!cols'] = [{wch:22},{wch:10},{wch:10},{wch:16},{wch:20}];
+  XLSX.utils.book_append_sheet(wb, ws, 'Ciudades y sectores');
+  XLSX.utils.book_append_sheet(wb, wr, 'Resumen por asesora');
+  XLSX.writeFile(wb, usuario.rol === 'asesora' ? 'MIS_CIUDADES_Y_SECTORES.xlsx' : 'CIUDADES_Y_SECTORES_POR_ASESORA.xlsx');
 }
 
 async function _vlPost(metodo, cuerpo){
