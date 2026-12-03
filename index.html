@@ -325,6 +325,7 @@
       <div class="nav-sub-item" id="navsub-visitas-plan" onclick="navGoVisitas('planificacion')"><i class="ti ti-calendar" style="font-size:13px"></i>Planificación</div>
       <div class="nav-sub-item" id="navsub-visitas-real" onclick="navGoVisitas('realizadas')"><i class="ti ti-map-2" style="font-size:13px"></i>Ciudades y sectores</div>
       <div class="nav-sub-item" id="navsub-visitas-mapas" onclick="navGoVisitas('mapas')"><i class="ti ti-map" style="font-size:13px"></i>Mapas</div>
+      <div class="nav-sub-item" id="navsub-visitas-rutas" onclick="navGoVisitas('rutas')"><i class="ti ti-route" style="font-size:13px"></i>Rutas</div>
       <div class="nav-sub-item" id="navsub-visitas-viaticos" onclick="navGoVisitas('viaticos')"><i class="ti ti-cash" style="font-size:13px"></i>Viáticos</div>
     </div>
 
@@ -731,9 +732,9 @@ function navSetDocTab(tab){
 function navGoVisitas(tab){
   closeSidebar();
   window._visitaTab = tab;
-  document.getElementById('mobile-mod-title').textContent = tab==='planificacion'?'Plan. Visitas':tab==='viaticos'?'Viáticos':tab==='asignacion'?'Asignación':tab==='mapas'?'Mapas':'Ciudades y sectores';
+  document.getElementById('mobile-mod-title').textContent = tab==='planificacion'?'Plan. Visitas':tab==='viaticos'?'Viáticos':tab==='asignacion'?'Asignación':tab==='mapas'?'Mapas':tab==='rutas'?'Rutas':'Ciudades y sectores';
   document.querySelectorAll('.nav-sub-item').forEach(s=>s.classList.remove('active'));
-  document.getElementById(tab==='planificacion'?'navsub-visitas-plan':tab==='viaticos'?'navsub-visitas-viaticos':tab==='asignacion'?'navsub-visitas-asignacion':tab==='mapas'?'navsub-visitas-mapas':'navsub-visitas-real')?.classList.add('active');
+  document.getElementById(tab==='planificacion'?'navsub-visitas-plan':tab==='viaticos'?'navsub-visitas-viaticos':tab==='asignacion'?'navsub-visitas-asignacion':tab==='mapas'?'navsub-visitas-mapas':tab==='rutas'?'navsub-visitas-rutas':'navsub-visitas-real')?.classList.add('active');
   if(modActual !== 'visitas') setMod('visitas');
   else renderModVisitas();
 }
@@ -4043,6 +4044,7 @@ function renderModVisitas(){
   else if(tab==='viaticos') renderViaticosTarifas();
   else if(tab==='asignacion') renderAsignacionGiras();
   else if(tab==='mapas') renderMapas();
+  else if(tab==='rutas') renderRutas();
   else renderPlanificacion();
 }
 
@@ -4634,6 +4636,134 @@ async function mapaConectarPin(id, titulo){
     renderMapas();
   }catch(err){ alert('No se pudo: ' + err.message); }
 }
+// ─── RUTAS: la app propone cada día qué sector visitar y en qué orden ─────────────
+// Lunes a viernes, 9:00–18:00 con almuerzo 13:00–14:00, entre 6 y 8 visitas. El sector
+// es el asignado que lleva más días sin visita; las paradas son las clientas mapeadas en
+// él, ordenadas para recorrer menos. Nada se guarda hasta "Pasar a mi planificación".
+async function renderRutas(){
+  const cont = document.getElementById('visitas-content'); if(!cont) return;
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const u = window.usuarioActual || {}, rol = u.rol || '';
+  const movil = window.innerWidth < 768;
+  // Fecha: hoy, o el próximo lunes si es fin de semana
+  const isoL = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  if(!window._rutaFecha){ const d = new Date(); while(d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1); window._rutaFecha = isoL(d); }
+  let asesoras = [];
+  if(rol !== 'asesora'){
+    try{ const r = await fetch('/api/usuarios'); const us = await r.json(); asesoras = (Array.isArray(us)?us:[]).filter(x => (x.rol==='asesora'||x.rol==='jefa_ventas') && x.activo).map(x => x.nombre); }catch(err){}
+    if(!window._rutaAsesora || !asesoras.includes(window._rutaAsesora)) window._rutaAsesora = asesoras[0] || '';
+  } else window._rutaAsesora = u.nombre;
+  cont.innerHTML = '<div style="padding:30px;text-align:center;color:var(--muted)"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite;font-size:22px"></i> Armando la ruta…</div>';
+  const qs = new URLSearchParams({ asesora: window._rutaAsesora, fecha: window._rutaFecha });
+  if(window._mapaYo && Date.now() - window._mapaYo.t < 30*60000 && window._rutaFecha === isoL(new Date())){ qs.set('lat', window._mapaYo.lat); qs.set('lng', window._mapaYo.lng); }
+  let d = null;
+  try{ const r = await fetch('/api/rutas/propuesta?' + qs); d = await r.json(); if(!d.ok) throw new Error(d.error || 'error'); }
+  catch(err){ cont.innerHTML = '<div class="card" style="color:#dc2626">No se pudo armar la ruta: ' + e(err.message) + '</div>'; return; }
+  window._rutaData = d;
+  const DN = ['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'];
+  const fTxt = f => { const x = new Date(f + 'T12:00:00'); return DN[x.getDay()] + ' ' + x.getDate() + '/' + (x.getMonth()+1); };
+  const cambiarDia = k => { const x = new Date(window._rutaFecha + 'T12:00:00'); do { x.setDate(x.getDate() + k); } while(x.getDay() === 0 || x.getDay() === 6); window._rutaFecha = isoL(x); renderRutas(); };
+  window._rutaCambiarDia = cambiarDia;
+  const links = [];
+  if(d.paradas && d.paradas.length){
+    // Google Maps admite pocas paradas por enlace: se parte en tramos de 9
+    for(let i = 0; i < d.paradas.length; i += 9){
+      const tramo = d.paradas.slice(i, i + 10);
+      const dest = tramo[tramo.length - 1], way = tramo.slice(0, -1);
+      // El primer tramo sale desde donde esté la asesora; los siguientes, desde la última parada del anterior
+      const origen = i > 0 ? '&origin=' + d.paradas[i].lat + ',' + d.paradas[i].lng : '';
+      const way2 = i > 0 ? way.slice(1) : way;
+      links.push('https://www.google.com/maps/dir/?api=1&travelmode=driving' + origen + '&destination=' + dest.lat + ',' + dest.lng + (way2.length ? '&waypoints=' + encodeURIComponent(way2.map(p => p.lat + ',' + p.lng).join('|')) : ''));
+      if(i + 10 >= d.paradas.length) break;
+    }
+  }
+  cont.innerHTML = `
+    <div class="card" style="padding:12px 14px;margin-bottom:10px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        ${rol !== 'asesora' ? `<select onchange="window._rutaAsesora=this.value;renderRutas()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-weight:600">${asesoras.map(a => `<option value="${e(a)}" ${a===window._rutaAsesora?'selected':''}>${e(String(a).split(',')[0])}</option>`).join('')}</select>` : ''}
+        <button onclick="window._rutaCambiarDia(-1)" style="padding:6px 11px;border:1px solid var(--border);background:white;border-radius:8px;cursor:pointer">‹</button>
+        <input type="date" value="${d.fecha}" onchange="window._rutaFecha=this.value;renderRutas()" style="padding:6px 9px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <button onclick="window._rutaCambiarDia(1)" style="padding:6px 11px;border:1px solid var(--border);background:white;border-radius:8px;cursor:pointer">›</button>
+        <span style="font-size:11px;color:var(--muted)">${d.cfg ? 'Jornada ' + d.cfg.inicio + '–' + d.cfg.fin + ' · almuerzo ' + d.cfg.almuerzo + ' · ' + d.cfg.min_visita + ' min por visita' : ''}</span>
+      </div>
+      ${(d.semana||[]).length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${d.semana.map(x => `
+        <button onclick="window._rutaFecha='${x.fecha}';renderRutas()" style="padding:6px 10px;border-radius:10px;font-size:11px;cursor:pointer;text-align:left;border:1px solid ${x.fecha===d.fecha?'var(--brown)':'var(--border)'};background:${x.fecha===d.fecha?'#f7f0ea':'white'}">
+          <b>${fTxt(x.fecha)}</b><div style="color:var(--muted)">${x.sectores.map(e).join(' + ') || '—'}</div></button>`).join('')}</div>` : ''}
+    </div>
+    ${d.finde ? '<div class="card" style="font-size:13px;color:var(--muted)">Sábado y domingo no hay ruta. Escoge un día de lunes a viernes.</div>' : `
+    ${(d.sectores||[]).length ? `<div class="card" style="padding:12px 14px;margin-bottom:10px">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Sector${d.sectores.length>1?'es':''} del día</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${d.sectores.map(x => `<span style="padding:6px 12px;border-radius:12px;background:#f7f0ea;border:1px solid #e8d5c8;font-size:13px"><b>${e(x.sector)}</b> <span style="font-size:11px;color:var(--muted)">· ${e(x.ciudad)} · ${x.dias_sin_visita == null ? 'nunca visitado' : x.dias_sin_visita + ' días sin visita'} · ${x.clientas} clientas mapeadas</span></span>`).join('')}</div>
+    </div>` : ''}
+    ${d.aviso ? `<div style="margin-bottom:10px;padding:9px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:12px;color:#92400e">⚠ ${e(d.aviso)}</div>` : ''}
+    ${d.paradas && d.paradas.length ? `
+    <div style="display:grid;grid-template-columns:${movil ? '1fr' : 'minmax(280px,380px) 1fr'};gap:10px">
+      <div class="card" style="padding:0">
+        <div style="padding:10px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <b style="font-size:13px">${d.paradas.length} visitas</b>
+          ${links.map((l, i) => `<a href="${l}" target="_blank" style="padding:6px 11px;border-radius:8px;background:#2563eb;color:white;font-size:12px;text-decoration:none;font-weight:600"><i class="ti ti-brand-google-maps" style="margin-right:4px"></i>Abrir en Google Maps${links.length > 1 ? ' (' + (i+1) + ')' : ''}</a>`).join('')}
+          <button onclick="rutaAPlanificacion(this)" style="padding:6px 11px;border-radius:8px;border:1px solid #15803d;background:white;color:#15803d;font-size:12px;font-weight:600;cursor:pointer"><i class="ti ti-calendar-plus" style="margin-right:4px"></i>Pasar a la planificación</button>
+        </div>
+        ${d.paradas.map((p, i) => {
+          const comida = i > 0 && d.paradas[i-1].hasta <= '13:00' && p.hora >= '14:00';
+          return (comida ? '<div style="padding:6px 14px;background:#fafaf9;font-size:11px;color:var(--muted);border-top:0.5px solid var(--border)">🍽 Almuerzo 13:00 – 14:00</div>' : '') + `
+          <div style="display:flex;gap:10px;padding:9px 14px;border-top:0.5px solid var(--border);align-items:flex-start">
+            <div style="width:24px;height:24px;border-radius:50%;background:var(--brown);color:white;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0">${p.orden}</div>
+            <div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600">${e(p.cliente_nombre || p.titulo)}</div>
+              <div style="font-size:11px;color:var(--muted)">${e(p.sector)}${p.cliente_id ? '' : ' · <span style="color:#b45309">sin conectar a Mercately</span>'}${p.km ? ' · ' + p.km + ' km' : ''}</div></div>
+            <div style="text-align:right;font-size:12px;font-weight:700;white-space:nowrap">${p.hora}<div style="font-size:10px;color:var(--muted);font-weight:400">hasta ${p.hasta}</div></div>
+          </div>`; }).join('')}
+      </div>
+      <div id="ruta-mapa" style="height:${movil ? '360px' : 'calc(100vh - 260px)'};min-height:360px;border-radius:12px;overflow:hidden;border:1px solid var(--border)"></div>
+    </div>` : ''}`}`;
+  if(d.paradas && d.paradas.length) rutaPintarMapa(d);
+}
+async function rutaPintarMapa(d){
+  const div = document.getElementById('ruta-mapa'); if(!div) return;
+  let gkey = null; try{ const rc = await fetch('/api/mapa/config'); gkey = (await rc.json()).google_key || null; }catch(err){}
+  const pts = d.paradas.map(p => [p.lat, p.lng]);
+  try{
+    if(gkey){
+      if(!(window.google && window.google.maps)) await new Promise((ok, ko) => { window.__gmListo = ok; const sc = document.createElement('script'); sc.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(gkey) + '&callback=__gmListo&language=es&region=EC'; sc.onerror = ko; document.head.appendChild(sc); });
+      const map = new google.maps.Map(div, { mapTypeControl:false, streetViewControl:false, clickableIcons:false, gestureHandling:'greedy' });
+      const bb = new google.maps.LatLngBounds();
+      new google.maps.Polyline({ path: pts.map(p => ({ lat:p[0], lng:p[1] })), map, strokeColor:'#A0684A', strokeOpacity:0.8, strokeWeight:3 });
+      d.paradas.forEach(p => { bb.extend({ lat:p.lat, lng:p.lng });
+        new google.maps.Marker({ position:{ lat:p.lat, lng:p.lng }, map, label:{ text:String(p.orden), color:'white', fontWeight:'700', fontSize:'12px' }, title: (p.cliente_nombre || p.titulo) + ' · ' + p.hora }); });
+      map.fitBounds(bb, 40);
+    } else {
+      if(!document.querySelector('link[href*="leaflet"]')){ const l = document.createElement('link'); l.rel='stylesheet'; l.href='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l); }
+      await _cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js');
+      const map = L.map(div); L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom:19, attribution:'Tiles © Esri' }).addTo(map);
+      L.polyline(pts, { color:'#A0684A', weight:3 }).addTo(map);
+      d.paradas.forEach(p => L.marker([p.lat, p.lng], { icon: L.divIcon({ className:'', html:`<div style="width:24px;height:24px;border-radius:50%;background:#A0684A;color:white;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid white">${p.orden}</div>` }) }).addTo(map).bindPopup((p.cliente_nombre || p.titulo) + ' · ' + p.hora));
+      map.fitBounds(pts, { padding:[30,30] });
+    }
+  }catch(err){ div.innerHTML = '<div style="padding:20px;color:#dc2626;font-size:12px">No se pudo cargar el mapa.</div>'; }
+}
+// Copia las paradas del día a la Planificación semanal de la asesora (sin borrar lo que ya hay)
+async function rutaAPlanificacion(btn){
+  const d = window._rutaData; if(!d || !d.paradas.length) return;
+  const f = new Date(d.fecha + 'T12:00:00');
+  const lunes = new Date(f); lunes.setDate(f.getDate() - ((f.getDay() + 6) % 7));
+  const semana = `${lunes.getFullYear()}-${String(lunes.getMonth()+1).padStart(2,'0')}-${String(lunes.getDate()).padStart(2,'0')}`;
+  const dia = ['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'][f.getDay()] + ' ' + f.getDate();
+  if(!confirm('¿Pasar las ' + d.paradas.length + ' visitas del ' + dia + ' a la planificación de ' + String(d.asesora).split(',')[0] + '?\n\nLo que ya está planificado esa semana se conserva.')) return;
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/planificacion?asesora=' + encodeURIComponent(d.asesora) + '&semana=' + semana, { cache:'no-store' });
+    const filas = await r.json(); const existentes = Array.isArray(filas) ? filas : [];
+    const ya = new Set(existentes.map(x => (x.dia + '|' + String(x.cliente||'').toUpperCase())));
+    const nuevas = d.paradas.filter(p => !ya.has(dia + '|' + String(p.cliente_nombre || p.titulo).toUpperCase()))
+      .map(p => ({ dia, ciudad: p.ciudad, sector: p.sector, cliente: p.cliente_nombre || p.titulo, coordinado:false, visitado_at:'', primera_compra_at:'', recompra_at:'', observaciones: 'Ruta ' + p.hora }));
+    const todas = existentes.map(x => ({ dia:x.dia||'', ciudad:x.ciudad||'', sector:x.sector||'', cliente:x.cliente||'', coordinado:!!x.coordinado, visitado_at:x.visitado_at||'', primera_compra_at:x.primera_compra_at||'', recompra_at:x.recompra_at||'', observaciones:x.observaciones||'' })).concat(nuevas);
+    const rp = await fetch('/api/planificacion', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ asesora: d.asesora, semana, filas: todas }) });
+    const dp = await rp.json(); if(!dp.ok) throw new Error(dp.error || 'error');
+    alert('Listo: ' + nuevas.length + ' visitas pasadas a la planificación del ' + dia + '.' + (nuevas.length < d.paradas.length ? ' (' + (d.paradas.length - nuevas.length) + ' ya estaban.)' : ''));
+  }catch(err){ alert('No se pudo: ' + err.message); }
+  btn.disabled = false;
+}
+
 async function mapaUbicarSectores(btn, prov, n){
   if(!confirm('¿Ubicar con Google ' + n + ' sectores de ' + prov + '? Se busca el barrio por su nombre (una consulta por sector).')) return;
   btn.disabled = true; btn.textContent = 'Ubicando…';

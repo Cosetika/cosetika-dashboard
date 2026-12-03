@@ -4370,7 +4370,6 @@ async function initDB() {
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS radio_m INTEGER;
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS geo_estado VARCHAR(20);
-      ALTER TABLE mapa_pines ADD COLUMN IF NOT EXISTS creado_por VARCHAR(255);
       -- Zona de la ciudad en la que está cada sector (Norte … Sur), para repartir sectores
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS zona VARCHAR(20);
       ALTER TABLE geo_lugares ADD COLUMN IF NOT EXISTS zona_auto BOOLEAN DEFAULT false;
@@ -4382,6 +4381,7 @@ async function initDB() {
         cliente_id VARCHAR(60), cliente_nombre VARCHAR(300), match_tipo VARCHAR(20), match_score REAL, candidatos TEXT,
         creado_at TIMESTAMP DEFAULT NOW(), actualizado_at TIMESTAMP DEFAULT NOW()
       );
+      ALTER TABLE mapa_pines ADD COLUMN IF NOT EXISTS creado_por VARCHAR(255);
       -- Clientas creadas en Mercately desde la app (registro de quién y cuándo)
       CREATE TABLE IF NOT EXISTS mercately_creados (
         id SERIAL PRIMARY KEY, cliente_id VARCHAR(40), nombre VARCHAR(300), telefono VARCHAR(40),
@@ -12919,6 +12919,120 @@ function metricasImportacion(r){
       }
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asignadas: n }));
     } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
+  // ─── RUTAS: plan diario propuesto por la app ──────────────────────────────────
+  // Para una asesora y una fecha (lunes a viernes): 1) el sector asignado que lleva más
+  // días sin visita (si tiene pocas clientas, se suma el pendiente más cercano), 2) las
+  // clientas mapeadas en esos sectores ordenadas para recorrer menos, 3) hora de cada
+  // visita: 9:00 a 18:00 con almuerzo de 13:00 a 14:00, entre 6 y 8 visitas.
+  // Para días futuros se simula la semana: lo propuesto un día cuenta como visitado.
+  const RUTA_CFG_DEF = { inicio: 9*60, fin: 18*60, alm_ini: 13*60, alm_fin: 14*60, min_visita: 40, vel_kmh: 20, min_visitas: 6, max_visitas: 8 };
+  if (urlPath === '/api/rutas/propuesta' && req.method === 'GET') {
+    try {
+      const q = urlObj.searchParams;
+      const alc = await mcyAlcance(req, { plan: true });
+      const asesora = alc.todo ? String(q.get('asesora') || '') : alc.nombre;
+      if (!asesora) throw new Error('Falta la asesora');
+      let cfg = RUTA_CFG_DEF; try { cfg = Object.assign({}, RUTA_CFG_DEF, JSON.parse(await getConfigApp('rutas_config', '{}') || '{}')); } catch(e) {}
+      const hoy = nowEC(); const hoyIso = `${hoy.getFullYear()}-${String(hoy.getMonth()+1).padStart(2,'0')}-${String(hoy.getDate()).padStart(2,'0')}`;
+      const fecha = /^\d{4}-\d{2}-\d{2}$/.test(q.get('fecha') || '') ? q.get('fecha') : hoyIso;
+      const dF = new Date(fecha + 'T12:00:00');
+      if (dF.getDay() === 0 || dF.getDay() === 6) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asesora, fecha, finde:true, paradas:[], sectores:[], semana:[] })); return; }
+      const km = (a, b, c, d) => { const r = Math.PI/180, x = (d-b)*r*Math.cos((a+c)/2*r), y = (c-a)*r; return Math.sqrt(x*x+y*y)*6371; };
+      const nz = x => String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().trim();
+      // Sectores asignados (con ubicación)
+      const sec = (await pool.query(`SELECT a.provincia, a.ciudad, a.sector, g.lat, g.lng, g.radio_m FROM asesor_lugares a
+          JOIN geo_lugares g ON g.provincia = a.provincia AND g.ciudad = a.ciudad AND g.sector = a.sector
+         WHERE UPPER(unaccent_simple(a.asesora)) = UPPER(unaccent_simple($1)) AND a.sector <> ''`, [asesora])).rows;
+      if (!sec.length) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asesora, fecha, aviso:'Esta asesora no tiene sectores asignados en Ciudades y sectores.', paradas:[], sectores:[], semana:[] })); return; }
+      // Última visita de cada sector: registro de visitas + planificación marcada como visitada
+      const ult = {};
+      (await pool.query(`SELECT lugar, MAX(fecha) f FROM visitas GROUP BY lugar`)).rows.forEach(r => { ult[nz(r.lugar)] = new Date(r.f); });
+      const DIAS = { DOM:0, LUN:1, MAR:2, MIE:3, JUE:4, VIE:5, SAB:6 };
+      (await pool.query(`SELECT sector, semana, dia FROM planificacion WHERE coordinado = true AND COALESCE(sector,'') <> '' AND semana >= CURRENT_DATE - 120`)).rows.forEach(r => {
+        const d = new Date(r.semana); const k = DIAS[nz(String(r.dia||'').slice(0,3))]; if (k != null) d.setDate(d.getDate() + ((k + 6) % 7));
+        const s2 = nz(r.sector); if (!ult[s2] || ult[s2] < d) ult[s2] = d; });
+      // Todos los sectores de esas ciudades (para saber en qué sector cae cada clienta = el centro más cercano)
+      const ciudades = [...new Set(sec.map(x => x.provincia + '|' + x.ciudad))];
+      const todos = (await pool.query(`SELECT provincia, ciudad, sector, lat, lng FROM geo_lugares WHERE sector <> '' AND lat IS NOT NULL AND (provincia || '|' || ciudad) = ANY($1::text[])`, [ciudades])).rows;
+      const pines = (await pool.query(`SELECT id, titulo, nota, lat, lng, cliente_id, cliente_nombre, provincia FROM mapa_pines WHERE lat IS NOT NULL AND provincia = ANY($1::text[])`, [[...new Set(sec.map(x => x.provincia))]])).rows;
+      const ubicados = sec.filter(x => x.lat != null);
+      const pinesDe = {}; ubicados.forEach(x => { pinesDe[x.ciudad + '|' + x.sector] = []; });
+      pines.forEach(p => {
+        let m = null, md = Infinity; todos.forEach(t => { const d = km(p.lat, p.lng, t.lat, t.lng); if (d < md) { md = d; m = t; } });
+        if (m && md <= 4 && pinesDe[m.ciudad + '|' + m.sector]) pinesDe[m.ciudad + '|' + m.sector].push(p);
+      });
+      // Simulación de los días laborables desde hoy hasta la fecha pedida (máx. 15 días)
+      const diasSin = (x, d) => { const u = ult[nz(x.sector)]; return u ? Math.floor((d - u) / 86400000) : 9999; };
+      const elegirDia = (d) => {
+        const pend = ubicados.slice().sort((a, b) => diasSin(b, d) - diasSin(a, d) || (pinesDe[b.ciudad+'|'+b.sector].length - pinesDe[a.ciudad+'|'+a.sector].length));
+        if (!pend.length) return [];
+        const elegidos = [pend[0]]; let n = pinesDe[pend[0].ciudad+'|'+pend[0].sector].length;
+        while (n < cfg.min_visitas && elegidos.length < 3) {
+          const ult2 = elegidos[elegidos.length - 1];
+          const cand = pend.filter(x => !elegidos.includes(x) && x.ciudad === ult2.ciudad && diasSin(x, d) >= 15)
+            .sort((a, b) => km(ult2.lat, ult2.lng, a.lat, a.lng) - km(ult2.lat, ult2.lng, b.lat, b.lng))[0];
+          if (!cand) break; elegidos.push(cand); n += pinesDe[cand.ciudad+'|'+cand.sector].length;
+        }
+        return elegidos;
+      };
+      const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+      const semana = []; let elegidosHoy = []; const diasHoy = {};
+      const inicioSim = new Date(Math.min(new Date(hoyIso + 'T12:00:00'), dF));
+      const lunes = new Date(dF); lunes.setDate(dF.getDate() - ((dF.getDay() + 6) % 7));
+      for (let d = new Date(inicioSim < lunes ? inicioSim : lunes), k = 0; k < 25; k++, d.setDate(d.getDate() + 1)) {
+        if (d.getDay() === 0 || d.getDay() === 6) continue;
+        const el = elegirDia(d);
+        if (d >= lunes && d < new Date(lunes.getTime() + 5 * 86400000)) semana.push({ fecha: iso(d), sectores: el.map(x => x.sector) });
+        if (iso(d) === fecha) { elegidosHoy = el; el.forEach(x => { diasHoy[x.sector] = diasSin(x, d); }); }
+        if (d >= new Date(hoyIso + 'T00:00:00')) el.forEach(x => { ult[nz(x.sector)] = new Date(d); });   // simulado como visitado
+        if (iso(d) >= fecha && semana.length >= 5) break;
+      }
+      // Paradas: clientas de los sectores elegidos (las conectadas primero), máx. 8
+      let cand = elegidosHoy.flatMap(x => pinesDe[x.ciudad+'|'+x.sector].map(p => ({ ...p, sector: x.sector, ciudad: x.ciudad })));
+      cand.sort((a, b) => (b.cliente_id ? 1 : 0) - (a.cliente_id ? 1 : 0));
+      // Orden: vecino más cercano desde el inicio (ubicación de la asesora o centro del sector) + mejora 2-opt
+      const ini = q.get('lat') && q.get('lng') ? { lat: parseFloat(q.get('lat')), lng: parseFloat(q.get('lng')) } : (elegidosHoy[0] || null);
+      let ruta = [];
+      if (cand.length && ini) {
+        const pool2 = cand.slice(); let cur = ini;
+        while (pool2.length && ruta.length < cfg.max_visitas) {
+          let bi = 0, bd = Infinity; pool2.forEach((p, i) => { const d = km(cur.lat, cur.lng, p.lat, p.lng); if (d < bd) { bd = d; bi = i; } });
+          cur = pool2.splice(bi, 1)[0]; ruta.push(cur);
+        }
+        const largo = r => r.reduce((a, p, i) => a + km((i ? r[i-1] : ini).lat, (i ? r[i-1] : ini).lng, p.lat, p.lng), 0);
+        let mejora = true, it = 0;
+        while (mejora && it++ < 50) { mejora = false;
+          for (let i = 0; i < ruta.length - 1; i++) for (let j = i + 1; j < ruta.length; j++) {
+            const nueva = ruta.slice(0, i).concat(ruta.slice(i, j + 1).reverse(), ruta.slice(j + 1));
+            if (largo(nueva) < largo(ruta) - 0.01) { ruta = nueva; mejora = true; } } }
+      }
+      // Horario
+      const hhmm = m => `${String(Math.floor(m/60)).padStart(2,'0')}:${String(Math.round(m%60)).padStart(2,'0')}`;
+      let t = cfg.inicio, prev = ini; const paradas = [];
+      for (const p of ruta) {
+        const dist = prev ? km(prev.lat, prev.lng, p.lat, p.lng) * 1.4 : 0;
+        t += dist / cfg.vel_kmh * 60;
+        // Almuerzo: si la visita cae (o se cruza) con la hora de almuerzo, va después
+        if (t < cfg.alm_fin && t + cfg.min_visita > cfg.alm_ini) t = Math.max(t, cfg.alm_fin);
+        if (t + cfg.min_visita > cfg.fin) break;
+        paradas.push({ orden: paradas.length + 1, hora: hhmm(t), hasta: hhmm(t + cfg.min_visita), km: Math.round(dist * 10) / 10,
+          id: p.id, titulo: p.titulo, cliente_id: p.cliente_id, cliente_nombre: p.cliente_nombre, sector: p.sector, ciudad: p.ciudad, lat: p.lat, lng: p.lng });
+        t += cfg.min_visita;
+        prev = p;
+      }
+      const sectoresRes = elegidosHoy.map(x => ({ sector: x.sector, ciudad: x.ciudad, provincia: x.provincia, lat: x.lat, lng: x.lng,
+        dias_sin_visita: diasHoy[x.sector] >= 9999 ? null : diasHoy[x.sector], clientas: pinesDe[x.ciudad+'|'+x.sector].length }));
+      let aviso = null;
+      if (!ubicados.length) aviso = 'Sus sectores todavía no están ubicados en el mapa (Mapas → Ubicar sectores).';
+      else if (!paradas.length) aviso = 'No hay clientas mapeadas en el sector propuesto. Visita el sector y mapea clientas con "Mapear clienta aquí".';
+      else if (paradas.length < cfg.min_visitas) aviso = 'Solo hay ' + paradas.length + ' clientas mapeadas en este sector: completa la jornada con clientas nuevas del barrio.';
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({ ok:true, asesora, fecha, cfg: { inicio: hhmm(cfg.inicio), fin: hhmm(cfg.fin), almuerzo: hhmm(cfg.alm_ini) + '–' + hhmm(cfg.alm_fin), min_visita: cfg.min_visita },
+        sectores: sectoresRes, paradas, semana, sin_ubicar: sec.length - ubicados.length, aviso }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
 
