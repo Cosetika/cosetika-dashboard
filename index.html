@@ -4107,7 +4107,7 @@ function zonasSectores(secs){
 // sectores con un margen). Se corta por la mitad del área a lo largo de su lado más
 // largo, y cada mitad otra vez, hasta tener N partes compactas del mismo tamaño.
 // No usa clientas: solo la forma de la ciudad.
-function zonasIguales(secs, n){
+function zonasIguales(secs, n, modo){
   if(!secs.length) return [];
   const lat0 = secs.reduce((a,x)=>a+x.lat,0)/secs.length, lng0 = secs.reduce((a,x)=>a+x.lng,0)/secs.length;
   const kx = Math.cos(lat0*Math.PI/180)*111320, ky = 110540;
@@ -4126,35 +4126,31 @@ function zonasIguales(secs, n){
       if(du <= 0) a.push(u); if(du >= 0) b.push(u);
       if((du < 0 && dv > 0) || (du > 0 && dv < 0)){ const t = du/(du-dv); const q = [u[0]+t*(v[0]-u[0]), u[1]+t*(v[1]-u[1])]; a.push(q); b.push(q); } }
     return [a, b]; };
-  const partir = (p, n) => {
-    if(n <= 1 || p.length < 3) return [p];
-    const xs = p.map(q => q[0]), ys = p.map(q => q[1]);
-    const eje = (Math.max(...ys) - Math.min(...ys)) >= (Math.max(...xs) - Math.min(...xs)) ? 1 : 0;   // se corta a lo largo del lado más largo
-    const n1 = Math.floor(n/2), objetivo = area(p) * (n - n1) / n;      // "mayor" (norte/este) se lleva n - n1 partes
-    let lo = Math.min(...p.map(q => q[eje])), hi = Math.max(...p.map(q => q[eje]));
-    for(let k = 0; k < 50; k++){ const m = (lo+hi)/2; const [, b] = cortar(p, eje, m); if(area(b) > objetivo) lo = m; else hi = m; }
-    const [a, b] = cortar(p, eje, (lo+hi)/2);
-    return partir(b, n - n1).concat(partir(a, n1));
-  };
+  // Franjas HORIZONTALES (de norte a sur). Los cortes se ponen para que cada franja tenga
+  // el mismo número de sectores (modo 'sectores') o la misma área (modo 'area').
   const ciudad = hull(pts), total = area(ciudad);
-  const partes = partir(ciudad, n).filter(p => p.length >= 3);
-  // Nombre por posición respecto al centro de la ciudad
-  const cen = p => { const x = p.reduce((a,q)=>a+q[0],0)/p.length, y = p.reduce((a,q)=>a+q[1],0)/p.length; return [x, y]; };
-  const rumbo = ([x, y]) => { const ang = Math.atan2(y, x) * 180 / Math.PI, d = Math.hypot(x, y);
-    if(d < Math.sqrt(total) * 0.12) return 'Centro';
-    const r = ['Este','Noreste','Norte','Noroeste','Oeste','Suroeste','Sur','Sureste']; return r[Math.round(((ang + 360) % 360) / 45) % 8]; };
-  // Ciudad alargada (como Quito): las zonas son franjas y se nombran en orden
-  // (Norte, Centro norte, …, Sur). Si no, por su rumbo desde el centro.
-  const xs = ciudad.map(q => q[0]), ys = ciudad.map(q => q[1]);
-  const alto = Math.max(...ys) - Math.min(...ys), ancho = Math.max(...xs) - Math.min(...xs);
+  const ysC = ciudad.map(q => q[1]); const yMax = Math.max(...ysC), yMin = Math.min(...ysC);
+  const cortes = [];
+  if(modo === 'area'){
+    let resto = ciudad;
+    for(let k = 1; k < n; k++){
+      const objetivo = total / n;                    // área de la franja de arriba
+      let lo = yMin, hi = yMax;
+      for(let it = 0; it < 50; it++){ const m = (lo+hi)/2; const [, arriba] = cortar(resto, 1, m); if(area(arriba) > objetivo) lo = m; else hi = m; }
+      const c = (lo+hi)/2; cortes.push(c); resto = cortar(resto, 1, c)[0];
+    }
+  } else {
+    const yS = secs.map(x => aXY(x.lat, x.lng)[1]).sort((a,b) => b - a);   // de norte a sur
+    for(let k = 1; k < n; k++){ const idx = Math.round(k * yS.length / n); cortes.push((yS[idx-1] + yS[Math.min(idx, yS.length-1)]) / 2); }
+  }
+  const franjas = []; let resto = ciudad;
+  cortes.forEach(c => { const [abajo, arriba] = cortar(resto, 1, c); franjas.push(arriba); resto = abajo; });
+  franjas.push(resto);
+  const partes = franjas.filter(p => p.length >= 3);
+  const cen = p => [p.reduce((a,q)=>a+q[0],0)/p.length, p.reduce((a,q)=>a+q[1],0)/p.length];
   const FR = { 2:['Norte','Sur'], 3:['Norte','Centro','Sur'], 4:['Norte','Centro norte','Centro sur','Sur'], 5:['Norte','Centro norte','Centro','Centro sur','Sur'], 6:['Norte','Norte medio','Centro norte','Centro sur','Sur medio','Sur'] };
-  const nsN = alto >= ancho * 1.3, eoN = ancho >= alto * 1.3;
-  const ord = partes.map(p => ({ p, c: cen(p) })).sort(eoN ? ((u, v) => u.c[0] - v.c[0]) : ((u, v) => v.c[1] - u.c[1] || u.c[0] - v.c[0]));
-  const nombreDe = (z, i) => (nsN && FR[ord.length]) ? FR[ord.length][i]
-    : (eoN && FR[ord.length]) ? FR[ord.length][i].replace('Norte','Oeste').replace('norte','oeste').replace('Sur','Este').replace('sur','este')
-    : rumbo(z.c);
-  return ord.map((z, i) => ({ n: i + 1, nombre: 'Zona ' + (i + 1) + ' · ' + nombreDe(z, i), poly: z.p.map(aLL), centro: aLL(z.c),
-    areaKm2: Math.round(area(z.p) / 1e6 * 10) / 10 }));
+  return partes.map((p, i) => ({ n: i + 1, nombre: 'Zona ' + (i + 1) + ' · ' + ((FR[partes.length] || [])[i] || ''), poly: p.map(aLL), centro: aLL(cen(p)),
+    areaKm2: Math.round(area(p) / 1e6 * 10) / 10 }));
 }
 function _dentro(lat, lng, poly){
   let ok = false;
@@ -4262,18 +4258,21 @@ async function renderMapas(){
     zCiudad = ciudadesZon.includes(window._mapaZonasCiudad) ? window._mapaZonasCiudad : (ciudadesZon[0] || '');
     window._mapaZonasCiudades = ciudadesZon;
     if(zCiudad){
-      zonasR = zonasIguales(porC[zCiudad], zN);
+      zonasR = zonasIguales(porC[zCiudad], zN, window._mapaZonasModo || 'sectores');
       zonasR.forEach((z, i) => { z.col = ZCOL[i % ZCOL.length]; z.sectores = porC[zCiudad].filter(x => _dentro(x.lat, x.lng, z.poly)).map(x => x.sector).sort((a,b) => a.localeCompare(b,'es')); });
     }
   }
   const tarjetaZonas = !window._mapaZonasVer ? '' : `<div class="card" style="padding:12px 14px;margin-bottom:10px;border:1px solid #ddd6fe">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <b style="font-size:13px;color:#7c3aed"><i class="ti ti-layout-grid" style="margin-right:4px"></i>Zonas de igual área</b>
+        <b style="font-size:13px;color:#7c3aed"><i class="ti ti-layout-grid" style="margin-right:4px"></i>Zonas</b>
         <select onchange="window._mapaZonasCiudad=this.value;renderMapas()" style="padding:6px 9px;border:1px solid var(--border);border-radius:8px;font-size:12px">
           ${(window._mapaZonasCiudades||[]).map(c => `<option ${c===zCiudad?'selected':''}>${e(c)}</option>`).join('') || '<option>Sin ciudades con 3+ sectores ubicados</option>'}</select>
         <select onchange="window._mapaZonasN=parseInt(this.value);renderMapas()" style="padding:6px 9px;border:1px solid var(--border);border-radius:8px;font-size:12px">
           ${[2,3,4,5,6].map(k => `<option value="${k}" ${k===zN?'selected':''}>${k} zonas</option>`).join('')}</select>
-        <span style="font-size:11px;color:var(--muted)">Cada zona tiene la misma área. Solo se muestran: no se asigna nada a ninguna asesora.</span>
+        <select onchange="window._mapaZonasModo=this.value;renderMapas()" style="padding:6px 9px;border:1px solid var(--border);border-radius:8px;font-size:12px">
+          <option value="sectores" ${(window._mapaZonasModo||'sectores')==='sectores'?'selected':''}>Mismo número de sectores</option>
+          <option value="area" ${window._mapaZonasModo==='area'?'selected':''}>Misma área</option></select>
+        <span style="font-size:11px;color:var(--muted)">Franjas de norte a sur. Solo se muestran: no se asigna nada a ninguna asesora.</span>
       </div>
       ${zonasR.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:10px">${zonasR.map(z => `
         <div style="border:1px solid var(--border);border-left:4px solid ${z.col};border-radius:8px;padding:8px 10px;font-size:12px">
