@@ -1143,10 +1143,18 @@ function pintarListaNsos(filtro){
               ? `<button onclick="window.open('/api/nsos/${n.id}/etiqueta-pdf','_blank')" title="Ver la etiqueta en PDF" style="width:26px;height:26px;border:1px solid #93c5fd;background:#eff6ff;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="ti ti-tag" style="font-size:13px;color:#2563eb"></i></button>
                  <button onclick="document.getElementById('etq-${n.id}').click()" title="Reemplazar la etiqueta por un PDF nuevo" style="width:26px;height:26px;border:1px solid var(--border);background:white;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="ti ti-refresh" style="font-size:12px;color:var(--muted)"></i></button>`
               : `<button onclick="document.getElementById('etq-${n.id}').click()" title="Subir la etiqueta en PDF" style="width:26px;height:26px;border:1px dashed var(--border);background:white;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="ti ti-tag" style="font-size:12px;color:var(--muted)"></i></button>`}
+            <input type="file" id="cert-${n.id}" accept="application/pdf" style="display:none" onchange="actualizarCertificadoNso(${n.id}, this)">
             ${n.tiene_certificado
               ? `<button onclick="verCertificadoNso(${n.id})" title="Ver el certificado en PDF" style="width:26px;height:26px;border:1px solid #fca5a5;background:#fef2f2;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="ti ti-file-type-pdf" style="font-size:13px;color:#dc2626"></i></button>`
               : `<span title="Sin certificado cargado" style="width:26px;height:26px;border:1px dashed var(--border);border-radius:6px;display:flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.45"><i class="ti ti-file-off" style="font-size:12px;color:var(--muted)"></i></span>`}
-            <span style="font-size:11px;color:var(--brown);font-weight:600;white-space:nowrap;font-family:monospace">${String(n.nso||'').replace(/</g,'&lt;')}</span>
+            ${puedeEditarNombre ? `<button onclick="document.getElementById('cert-${n.id}').click()" title="${n.tiene_certificado ? 'Actualizar el certificado de NSO (renovación)' : 'Subir el certificado de NSO'}" style="width:26px;height:26px;border:1px solid #fca5a5;background:white;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="ti ti-file-upload" style="font-size:12px;color:#dc2626"></i></button>` : ''}
+            ${puedeEditarNombre
+              ? `<input type="text" value="${String(n.nso||'').replace(/"/g,'&quot;')}" placeholder="Código NSO" title="Código de NSO — se guarda al salir del campo"
+                  onchange="guardarCodigoNso(${n.id}, this)"
+                  style="width:150px;font-size:11px;color:var(--brown);font-weight:600;font-family:monospace;padding:4px 6px;border:1px solid transparent;border-radius:6px;outline:none;background:transparent;text-transform:uppercase"
+                  onfocus="this.style.borderColor='var(--brown)';this.style.background='white'"
+                  onblur="this.style.borderColor='transparent';this.style.background='transparent'">`
+              : `<span style="font-size:11px;color:var(--brown);font-weight:600;white-space:nowrap;font-family:monospace">${String(n.nso||'').replace(/</g,'&lt;')}</span>`}
             ${n.nso?`<button onclick="copiarNso('${nsoSeguro}',this)" title="Copiar NSO" style="width:26px;height:26px;border:1px solid var(--border);background:white;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="ti ti-copy" style="font-size:12px;color:var(--muted)"></i></button>`:''}
             ${(window.usuarioActual||{}).rol==='admin' && window._nsoModoConfig?`<button onclick="borrarNso(${n.id})" title="Eliminar" style="width:26px;height:26px;border:1px solid #fca5a5;background:#fef2f2;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0"><i class="ti ti-trash" style="font-size:11px;color:#ef4444"></i></button>`:''}
           </div>`;}).join('')}
@@ -1182,6 +1190,37 @@ async function guardarMarcaNso(id, select){
 
 // Corrige el nombre del producto de una NSO. No se repinta la lista al guardar: el
 // campo se queda donde está para poder seguir corrigiendo varios seguidos.
+// Código de NSO (renovación): se edita en la misma fila
+async function guardarCodigoNso(id, input){
+  const nuevo = String(input.value||'').toUpperCase().replace(/\s+/g,'');
+  const fila = (window._nsosData||[]).find(x=>x.id===id);
+  if(!nuevo){ alert('El código de NSO no puede quedar vacío.'); if(fila) input.value = fila.nso || ''; return; }
+  if(fila && nuevo === String(fila.nso||'').toUpperCase().replace(/\s+/g,'')) return;
+  try{
+    const r = await fetch('/api/nsos/'+id+'/nso', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ nso: nuevo }) });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
+    if(fila) fila.nso = d.nso;
+    input.value = d.nso; input.style.background = '#f0fdf4';
+    setTimeout(()=>{ input.style.background = 'transparent'; }, 1200);
+  }catch(e){ alert('No se pudo guardar: '+e.message); if(fila) input.value = fila.nso || ''; }
+}
+// Subir o reemplazar el certificado de UN producto. Si el archivo se llama
+// "PRODUCTO - NSOC12345-26EC.pdf", el código nuevo queda como vigente.
+async function actualizarCertificadoNso(id, input){
+  const f = (input.files||[])[0]; if(!f) return;
+  const st = document.getElementById('nsos-status');
+  if(st) st.innerHTML = '<i class="ti ti-loader-2" style="animation:spin 1s linear infinite;margin-right:5px"></i>Subiendo '+f.name;
+  try{
+    const fd = new FormData(); fd.append('file', f);
+    const r = await fetch('/api/nsos/certificado?id='+id, { method:'POST', body: fd });
+    const d = await r.json(); if(!d.ok) throw new Error(d.error||'error');
+    const fila = (window._nsosData||[]).find(x=>x.id===id);
+    if(fila){ fila.tiene_certificado = true; if(d.nso) fila.nso = d.nso; }
+    if(st) st.innerHTML = '<span style="color:#16a34a;font-weight:600">✓ Certificado actualizado: '+String(d.nombre||'').replace(/</g,'&lt;')+' · '+String(d.nso||'')+'</span>';
+    pintarListaNsos(document.getElementById('nsos-buscar')?.value || '');
+  }catch(e){ if(st) st.innerHTML = '<span style="color:#dc2626">No se pudo subir: '+String(e.message).replace(/</g,'&lt;')+'</span>'; }
+  input.value = '';
+}
 async function guardarNombreNso(id, input){
   const nuevo = String(input.value||'').trim();
   const fila = (window._nsosData||[]).find(x=>x.id===id);

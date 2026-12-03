@@ -8416,6 +8416,21 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // POST /api/nsos/:id/nso → actualizar el código de NSO (renovación del registro)
+  if (/^\/api\/nsos\/\d+\/nso$/.test(urlPath) && req.method === 'POST') {
+    try {
+      const id = parseInt(urlPath.split('/')[3]);
+      const b = await bodyJSON(req);
+      const nso = String(b.nso||'').toUpperCase().replace(/\s+/g,'').substring(0,90);
+      if (!nso) throw new Error('El código de NSO no puede quedar vacío');
+      const ya = await pool.query("SELECT nombre FROM nsos WHERE UPPER(REPLACE(nso,' ',''))=$1 AND id<>$2 LIMIT 1", [nso, id]);
+      if (ya.rows.length) throw new Error('Ese código ya lo tiene: ' + ya.rows[0].nombre);
+      await pool.query('UPDATE nsos SET nso=$1 WHERE id=$2', [nso, id]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:true, nso}));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   // ─── ETIQUETA: comentario y PDF por producto ──────────────────────────────────
   // La etiqueta es otro documento distinto del certificado de NSO, así que vive aparte.
   if (/^\/api\/nsos\/\d+\/etiqueta$/.test(urlPath) && req.method === 'POST') {
@@ -8535,6 +8550,12 @@ const server = http.createServer(async (req, res) => {
         'UPDATE nsos SET certificado=$1, cert_nombre=$2, cert_bytes=$3, cert_subido_at=NOW() WHERE id=$4',
         [archivo.buffer, String(archivo.filename||'certificado.pdf').substring(0,390), archivo.buffer.length, fila.id]
       );
+      // Certificado nuevo de un producto escogido (renovación): si el nombre del archivo trae
+      // un código de NSO distinto, ese pasa a ser el código vigente del producto
+      if (idParam && det.nso && String(det.nso).toUpperCase().replace(/\s+/g,'') !== String(fila.nso||'').toUpperCase().replace(/\s+/g,'')) {
+        await pool.query('UPDATE nsos SET nso=$1 WHERE id=$2', [String(det.nso).toUpperCase().replace(/\s+/g,''), fila.id]);
+        fila.nso = String(det.nso).toUpperCase().replace(/\s+/g,'');
+      }
 
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, creado, id: fila.id, nombre: fila.nombre, nso: fila.nso,
