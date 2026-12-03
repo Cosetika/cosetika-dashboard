@@ -4096,9 +4096,9 @@ async function renderMapas(){
   window._mapaProv = prov;
   let pines = [], sectores = [];
   try{
-    const [r1, r2] = await Promise.all([fetch('/api/mapa/pines?provincia=' + encodeURIComponent(prov)), fetch('/api/mapa/sectores?provincia=' + encodeURIComponent(prov))]);
-    const d1 = await r1.json(), d2 = await r2.json();
-    if(d1.ok) pines = d1.pines; if(d2.ok) sectores = d2.sectores;
+    const [r1, r2, r3] = await Promise.all([fetch('/api/mapa/pines?provincia=' + encodeURIComponent(prov)), fetch('/api/mapa/sectores?provincia=' + encodeURIComponent(prov)), fetch('/api/mapa/ciudades?provincia=' + encodeURIComponent(prov))]);
+    const d1 = await r1.json(), d2 = await r2.json(), d3 = await r3.json();
+    if(d1.ok) pines = d1.pines; if(d2.ok) sectores = d2.sectores; if(d3.ok) window._mapaCiudadesRaw = d3.ciudades; else window._mapaCiudadesRaw = [];
   }catch(err){}
   const corto = n => String(n||'').split(',')[0].trim();
   // Sectores ubicados a más de 30 km del resto de su ciudad: Google encontró un barrio con
@@ -4121,18 +4121,31 @@ async function renderMapas(){
   window._mapaSectorDe = sectorDe;
   const enSector = new Map();
   pines.forEach(p => { const x = sectorDe(p.lat, p.lng); p._sec = x; if(x) enSector.set(x, (enSector.get(x) || 0) + 1); });
+  // Cantones/ciudades SIN sectores (El Triunfo, Milagro, Bucay…): se pintan enteros. Sus
+  // clientas son las que quedaron fuera de los sectores y están a menos de 30 km de su centro.
+  const conSectores = new Set(secUbic.map(x => x.ciudad));
+  const ciudadesZ = (window._mapaCiudadesRaw || []).filter(c => c.lat != null && !conSectores.has(c.ciudad))
+    .map(c => ({ ...c, sector: '', _esCiudad: true }));
+  pines.forEach(p => { if(p._sec) return; let m = null, md = 30; ciudadesZ.forEach(c => { const d = _km(p.lat, p.lng, c.lat, c.lng); if(d < md){ md = d; m = c; } }); if(m){ p._sec = m; enSector.set(m, (enSector.get(m) || 0) + 1); } });
+  ciudadesZ.forEach(c => {
+    const base = [[c.lat, c.lng]].concat(pines.filter(p => p._sec === c).map(p => [p.lat, p.lng]));
+    const pts = []; base.forEach(q => { for(let k = 0; k < 12; k++){ const t = k/12*2*Math.PI; pts.push([q[0] + 0.012*Math.sin(t), q[1] + 0.012*Math.cos(t)]); } });
+    c._poly = _hull(pts);
+  });
+  window._mapaSectorDe = (lat, lng) => sectorDe(lat, lng) || ciudadesZ.find(c => c._poly && _dentro(lat, lng, c._poly))
+    || ciudadesZ.reduce((m, c) => { const d = _km(lat, lng, c.lat, c.lng); return d < 8 && (!m || d < m.d) ? { c, d } : m; }, null)?.c || null;
   const fuera = pines.filter(p => !p._sec).length;
   // Datos para el Excel de sectores
-  window._mapaExcel = { prov, filas: sectores.map(x => ({ sector: x.sector, ciudad: x.ciudad, asesoras: (x.asesoras||[]).map(corto).join(', '),
-    clientas: x.lat != null ? (enSector.get(x) || 0) : 0, lat: x.lat, lng: x.lng, ubicado: x.lat != null ? 'Sí' : 'No' })) };
+  window._mapaExcel = { prov, filas: sectores.concat(ciudadesZ.map(c => ({ ...c, sector: 'Toda la ciudad' , _ref: c }))).map(x => ({ sector: x.sector, ciudad: x.ciudad, asesoras: (x.asesoras||[]).map(corto).join(', '),
+    clientas: x.lat != null ? (enSector.get(x._ref || x) || 0) : 0, lat: x.lat, lng: x.lng, ubicado: x.lat != null ? 'Sí' : 'No' })) };
 
   // Colores: "sectores" = un color distinto por sector · "asesoras" = color de quien lo cubre
   const modo = window._mapaColor || 'sectores';
-  const asesorasCubren = [...new Set(secUbic.flatMap(x => (x.asesoras||[]).map(corto)))].sort();
+  const asesorasCubren = [...new Set(secUbic.concat(ciudadesZ).flatMap(x => (x.asesoras||[]).map(corto)))].sort();
   const colAse = n => n ? MAPA_PALETA[asesorasCubren.indexOf(n) % MAPA_PALETA.length] : '#9ca3af';
   const colSec = (x, i) => modo === 'asesoras' ? ((x.asesoras||[]).length ? colAse(corto(x.asesoras[0])) : '#9ca3af') : `hsl(${Math.round(i * 137.508) % 360},68%,48%)`;
-  secUbic.forEach((x, i) => { x._col = colSec(x, i); });
-  const cubre = {}; secUbic.forEach(x => { const n = (x.asesoras||[]).length ? x.asesoras.map(corto).join(' + ') : 'Sin asesora'; cubre[n] = (cubre[n]||0) + 1; });
+  secUbic.concat(ciudadesZ).forEach((x, i) => { x._col = colSec(x, i); });
+  const cubre = {}; secUbic.concat(ciudadesZ).forEach(x => { const n = (x.asesoras||[]).length ? x.asesoras.map(corto).join(' + ') : 'Sin asesora'; cubre[n] = (cubre[n]||0) + 1; });
 
   const botonesMapa = `
       <div style="position:absolute;left:0;right:0;bottom:22px;display:flex;justify-content:center;gap:8px;z-index:500;pointer-events:none">
@@ -4164,7 +4177,8 @@ async function renderMapas(){
         <label style="font-size:12px;display:flex;align-items:center;gap:5px"><input type="checkbox" ${window._mapaPuntos!==false?'checked':''} onchange="window._mapaPuntos=this.checked;renderMapas()" style="accent-color:#A0684A"> Clientas</label>
         <button onclick="mapaMapear('gps')" style="padding:7px 13px;border:none;background:#15803d;color:white;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-current-location" style="margin-right:4px"></i>Mapear clienta aquí</button>
         <button onclick="mapaMapear('tocar')" style="padding:7px 13px;border:1px solid #15803d;background:white;color:#15803d;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-hand-finger" style="margin-right:4px"></i>Tocar en el mapa</button>
-        ${esAdmin && secSin.length ? `<button onclick="mapaUbicarSectores(this,'${e(prov)}',${secSin.length})" style="padding:7px 11px;border:1px solid #2563eb;background:white;color:#2563eb;border-radius:8px;font-size:11px;cursor:pointer;font-weight:600">Ubicar ${secSin.length} sectores</button>` : ''}
+        ${(() => { const nc = (window._mapaCiudadesRaw||[]).filter(c => c.lat == null && c.geo_estado !== 'fallo').length; const n = secSin.length + nc;
+          return esAdmin && n ? `<button onclick="mapaUbicarSectores(this,'${e(prov)}',${n})" style="padding:7px 11px;border:1px solid #2563eb;background:white;color:#2563eb;border-radius:8px;font-size:11px;cursor:pointer;font-weight:600">Ubicar ${secSin.length ? secSin.length + ' sectores' : ''}${secSin.length && nc ? ' y ' : ''}${nc ? nc + ' ciudades' : ''}</button>` : ''; })()}
       </div>
       <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:12px">
         <span><b>${sectores.length}</b> <span style="color:var(--muted)">sectores${secSin.length ? ' (' + secSin.length + ' sin ubicar)' : ''}</span></span>
@@ -4191,7 +4205,14 @@ async function renderMapas(){
       </div>
       <div style="max-height:360px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12px" id="mapa-tabla">
         <thead><tr style="background:#faf9f8;position:sticky;top:0"><th style="padding:7px 12px;text-align:left">Sector</th><th style="padding:7px;text-align:left">Ciudad</th><th style="padding:7px;text-align:left">Asesora que lo cubre</th><th style="padding:7px 12px;text-align:right">Clientas mapeadas</th></tr></thead>
-        <tbody>${sectores.slice().sort((a,b) => (enSector.get(b)||0) - (enSector.get(a)||0) || a.sector.localeCompare(b.sector,'es')).map(x => `
+        <tbody>${ciudadesZ.map(c => `
+          <tr class="mapa-fila" data-q="${e((c.ciudad + ' ' + (c.asesoras||[]).join(' ')).toUpperCase())}" style="border-top:0.5px solid var(--border);cursor:pointer;background:#fbfaf8" onclick="mapaIrA(${c.lat},${c.lng})">
+            <td style="padding:6px 12px"><span style="display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;background:${c._col}"></span><b>${e(c.ciudad)}</b> <span style="font-size:10px;color:var(--muted)">toda la ciudad</span>
+              ${esAdmin ? `<button onclick="event.stopPropagation();mapaMoverSector('${e(String(c.ciudad).replace(/'/g,''))}','')" style="margin-left:6px;padding:1px 7px;border:1px solid var(--border);background:white;border-radius:6px;font-size:10px;cursor:pointer">Mover</button>` : ''}</td>
+            <td style="padding:6px;color:var(--muted)">${e(c.ciudad)}</td>
+            <td style="padding:6px">${(c.asesoras||[]).length ? e(c.asesoras.map(corto).join(', ')) : '<span style="color:#b45309">nadie (asígnala en Ciudades y sectores)</span>'}</td>
+            <td style="padding:6px 12px;text-align:right;font-weight:700">${enSector.get(c) || 0}</td></tr>`).join('')}
+          ${sectores.slice().sort((a,b) => (enSector.get(b)||0) - (enSector.get(a)||0) || a.sector.localeCompare(b.sector,'es')).map(x => `
           <tr class="mapa-fila" data-q="${e((x.sector + ' ' + x.ciudad + ' ' + (x.asesoras||[]).join(' ')).toUpperCase())}" style="border-top:0.5px solid var(--border);cursor:${x.lat!=null?'pointer':'default'}" ${x.lat!=null?`onclick="mapaIrA(${x.lat},${x.lng})"`:''}>
             <td style="padding:6px 12px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:${x._col || '#e5e7eb'}"></span>${e(x.sector)}${x.lat==null?' <span style="font-size:10px;color:#b45309">(sin ubicar)</span>':''}${x._lejos?' <span style="font-size:10px;color:#dc2626;font-weight:700">(mal ubicado)</span>':''}
               ${esAdmin ? `<button onclick="event.stopPropagation();mapaMoverSector('${e(String(x.ciudad).replace(/'/g,''))}','${e(String(x.sector).replace(/'/g,''))}')" title="Poner el centro de este sector tocando el mapa" style="margin-left:6px;padding:1px 7px;border:1px solid var(--border);background:white;border-radius:6px;font-size:10px;cursor:pointer">Mover</button>` : ''}</td>
@@ -4249,6 +4270,11 @@ async function renderMapas(){
     const ases = (x.asesoras||[]).map(corto);
     M.poligono(poly, x._col, `<div style="font-size:12px;line-height:1.5"><b>${e(x.sector)}</b> · ${e(x.ciudad)}<br>Cubre: ${ases.length ? '<b>' + e(ases.join(', ')) + '</b>' : '<span style="color:#b45309">nadie asignado</span>'}<br>Clientas mapeadas: <b>${enSector.get(x) || 0}</b><br><span style="font-size:10px;color:#9ca3af">Límite aproximado</span></div>`, x.sector, [x.lat, x.lng]);
   });
+  if(verSectores) ciudadesZ.forEach(c => {
+    if(!c._poly || c._poly.length < 3) return;
+    const ases = (c.asesoras||[]).map(corto);
+    M.poligono(c._poly, c._col, `<div style="font-size:12px;line-height:1.5"><b>${e(c.ciudad)}</b> · toda la ciudad<br>Cubre: ${ases.length ? '<b>' + e(ases.join(', ')) + '</b>' : '<span style="color:#b45309">nadie asignado (Ciudades y sectores)</span>'}<br>Clientas mapeadas: <b>${enSector.get(c) || 0}</b></div>`, c.ciudad, [c.lat, c.lng]);
+  });
   const bounds = secUbic.map(x => [x.lat, x.lng]);
   if(window._mapaPuntos !== false) pines.forEach(p => {
     bounds.push([p.lat, p.lng]);
@@ -4257,7 +4283,7 @@ async function renderMapas(){
       `<div style="font-size:12px;line-height:1.45;min-width:180px"><b>${e(p.titulo)}</b>${p.marca?' <span style="color:#7c3aed;font-size:10px;font-weight:700">'+e(p.marca)+'</span>':''}
         ${p.cliente_nombre ? `<br>Clienta: <b>${e(p.cliente_nombre)}</b>` : '<br><span style="color:#9ca3af">Sin clienta emparejada</span>'}
         ${p.asesora_clienta ? `<br>Asesora de la clienta: ${e(corto(p.asesora_clienta))}` : ''}
-        <br>Sector en el mapa: ${p._sec ? '<b>' + e(p._sec.sector) + '</b>' + ((p._sec.asesoras||[]).length ? ' → ' + e(p._sec.asesoras.map(corto).join(', ')) : '') : '<span style="color:#9ca3af">fuera de los sectores</span>'}
+        <br>Sector en el mapa: ${p._sec ? '<b>' + e(p._sec.sector || ('toda la ciudad de ' + p._sec.ciudad)) + '</b>' + ((p._sec.asesoras||[]).length ? ' → ' + e(p._sec.asesoras.map(corto).join(', ')) : '') : '<span style="color:#9ca3af">fuera de los sectores</span>'}
         ${p.nota ? `<br><span style="color:#6b7280;white-space:pre-line">${e(p.nota).substring(0,150)}</span>` : ''}
         <br><a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank">Abrir en Google Maps</a>
         ${p.match_tipo !== 'telefono' && p.geo_estado !== 'app' ? `<br><button onclick="mapaConectarPin(${p.id}, '${e(String(p.titulo||'').replace(/'/g,''))}')" style="margin-top:6px;padding:5px 10px;border:none;border-radius:6px;background:#15803d;color:white;font-size:11px;font-weight:600;cursor:pointer">${p.cliente_id ? 'Confirmar con celular' : 'Conectar con celular'}</button>` : '<br><span style="font-size:10px;color:#15803d">✓ Conectada por celular</span>'}</div>`);
@@ -4352,7 +4378,7 @@ function mapaFormulario(lat, lng, precision){
       <button onclick="document.getElementById('mapa-modal').remove()" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--muted)"><i class="ti ti-x"></i></button></div>
     <div style="padding:14px 16px;font-size:12px">
       <div style="color:var(--muted);margin-bottom:6px">${precision ? 'Precisión ±' + precision + ' m' + (precision > 80 ? ' <span style="color:#b45309">(baja: acércate o toca el mapa)</span>' : '') : 'Punto tocado en el mapa'}</div>
-      <div style="margin-bottom:12px">Sector: ${sec ? '<b>' + e(sec.sector) + '</b>' + ((sec.asesoras||[]).length ? ' · cubre ' + e(sec.asesoras.map(x => String(x).split(',')[0]).join(', ')) : '') : '<span style="color:#b45309">fuera de los sectores conocidos</span>'}</div>
+      <div style="margin-bottom:12px">Sector: ${sec ? '<b>' + e(sec.sector || ('toda la ciudad de ' + sec.ciudad)) + '</b>' + ((sec.asesoras||[]).length ? ' · cubre ' + e(sec.asesoras.map(x => String(x).split(',')[0]).join(', ')) : '') : '<span style="color:#b45309">fuera de los sectores conocidos</span>'}</div>
       <label style="font-weight:600;font-size:12px">Celular de la clienta <span style="color:#dc2626">*</span></label>
       <input id="mapa-tel" inputmode="tel" placeholder="0991234567" oninput="mapaTelCambio(this.value)" style="${inp};margin-top:4px">
       <div id="mapa-tel-res" style="margin-top:8px;font-size:12px;color:var(--muted)">Con el celular la app la conecta con su ficha de Mercately.</div>

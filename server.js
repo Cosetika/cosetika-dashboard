@@ -12500,6 +12500,18 @@ function metricasImportacion(r){
     } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }
+  // Ciudades (cantones) de una provincia con su centro y la(s) asesora(s) que las cubren
+  // (gira o con sectores). Las que no tienen sectores se pintan enteras en el mapa.
+  if (urlPath === '/api/mapa/ciudades' && req.method === 'GET') {
+    try {
+      const provincia = geoProv(urlObj.searchParams.get('provincia') || 'PICHINCHA');
+      const r = await pool.query(`SELECT g.ciudad, g.lat, g.lng, g.geo_estado,
+          COALESCE((SELECT array_agg(DISTINCT a.asesora) FROM asesor_lugares a WHERE a.provincia = g.provincia AND a.ciudad = g.ciudad AND a.sector = ''), '{}') AS asesoras
+        FROM geo_lugares g WHERE g.provincia = $1 AND g.sector = '' ORDER BY g.ciudad`, [provincia]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, ciudades: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
   // Ubicar con Google los sectores que aún no tienen punto (centro + radio aproximado)
   if (urlPath === '/api/mapa/ubicar-sectores' && req.method === 'POST') {
     if (bloquearSiNoAdmin(req, res)) return;
@@ -12535,6 +12547,22 @@ function metricasImportacion(r){
           await pool.query(`UPDATE geo_lugares SET lat=$2, lng=$3, radio_m=$4, geo_estado='google' WHERE id=$1`, [g.id, x.location.latitude, x.location.longitude, radio]);
           ok++;
         } catch(e) { if (/API key|permission|denied/i.test(e.message)) throw e; fallos.push(g.sector); }
+        await new Promise(z => setTimeout(z, 100));
+      }
+      // Ciudades (cantones) sin punto: se buscan dentro de su provincia
+      const cap = PROV_CAPITAL_COORD[provincia];
+      const rc = await pool.query(`SELECT id, ciudad FROM geo_lugares WHERE provincia=$1 AND sector = '' AND lat IS NULL AND COALESCE(geo_estado,'') NOT IN ('fallo','manual')`, [provincia]);
+      for (const g of rc.rows) {
+        try {
+          const resp = await fetch('https://places.googleapis.com/v1/places:searchText', { method:'POST',
+            headers: { 'Content-Type':'application/json', 'X-Goog-Api-Key': KEY, 'X-Goog-FieldMask': 'places.location' },
+            body: JSON.stringify(Object.assign({ textQuery: g.ciudad + ', ' + provincia + ', Ecuador', languageCode:'es', regionCode:'EC', maxResultCount: 1 },
+              cap ? { locationRestriction: { rectangle: { low: { latitude: cap.lat - 1.3, longitude: cap.lng - 1.3 }, high: { latitude: cap.lat + 1.3, longitude: cap.lng + 1.3 } } } } : {})) });
+          const j = await resp.json().catch(() => ({}));
+          const x = (j.places || [])[0];
+          if (x && x.location) { await pool.query(`UPDATE geo_lugares SET lat=$2, lng=$3, geo_estado='google' WHERE id=$1`, [g.id, x.location.latitude, x.location.longitude]); ok++; }
+          else { fallos.push(g.ciudad); await pool.query(`UPDATE geo_lugares SET geo_estado='fallo' WHERE id=$1`, [g.id]); }
+        } catch(e) { fallos.push(g.ciudad); }
         await new Promise(z => setTimeout(z, 100));
       }
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, ubicados: ok, fallos }));
