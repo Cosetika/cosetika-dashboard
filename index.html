@@ -10079,33 +10079,50 @@ async function vlAbrirLugar(provincia, ciudad, sector, tipo){
 function vlExcel(){
   if(!puedeDescargar()) return _sinPermisoDescarga();
   if(typeof XLSX === 'undefined') return alert('No se pudo cargar el generador de Excel. Recarga la página.');
-  const usuario = window.usuarioActual || {};
-  let lug = (window._vlLugares || []).slice();
-  if(usuario.rol === 'asesora') lug = lug.filter(l => l.asesora === window._vlAsesora);
+  const lug = (window._vlLugares || []).slice();
   if(!lug.length) return alert('No hay ciudades ni sectores asignados.');
-  const conteo = window._vlConteo || {};
-  const tit = p => String(p||'').charAt(0) + String(p||'').slice(1).toLowerCase();
-  const ult = nombres => { const f = _vlUltima(nombres); return f ? new Date(f).toLocaleDateString('es-EC') : ''; };
+  const conteo = window._vlConteo || {}, g = window._geo || { sectores:{} };
   const corto = n => String(n||'').split(',')[0].trim();
-  lug.sort((a,b) => corto(a.asesora).localeCompare(corto(b.asesora),'es') || a.provincia.localeCompare(b.provincia) || a.ciudad.localeCompare(b.ciudad,'es') || (a.sector||'').localeCompare(b.sector||'','es'));
-  const filas = [['Asesora','Provincia','Ciudad','Sector','Tipo','Clientas etiquetadas','Última visita']];
-  lug.forEach(l => {
-    const k = l.provincia + '|' + l.ciudad + '|' + (l.sector || '');
-    filas.push([corto(l.asesora), tit(l.provincia), l.ciudad, l.sector || '(ciudad entera)', l.sector ? 'Sector' : 'Gira',
-      (conteo[k] || {}).total || 0, l.sector ? ult([l.sector]) : ult([l.ciudad, l.provincia])]);
+  const tit = p => String(p||'').charAt(0) + String(p||'').slice(1).toLowerCase();
+  const wb = XLSX.utils.book_new();
+  const usados = new Set();
+  const nombreHoja = t => { let b = String(t).replace(/[\\\/\?\*\[\]:]/g,' ').substring(0, 28).trim() || 'Hoja', n = b, k = 2; while(usados.has(n.toUpperCase())) n = b.substring(0, 25) + ' ' + (k++); usados.add(n.toUpperCase()); return n; };
+
+  // Una hoja por ciudad: filas = sectores, columnas = asesoras (✓ = lo cubre)
+  const ciudades = {};
+  lug.forEach(l => { const k = l.provincia + '|' + l.ciudad; (ciudades[k] = ciudades[k] || []).push(l); });
+  Object.keys(ciudades).sort((a,b) => a.split('|')[1].localeCompare(b.split('|')[1],'es')).forEach(k => {
+    const [prov, ciudad] = k.split('|');
+    const filasC = ciudades[k];
+    const ases = [...new Set(filasC.map(l => corto(l.asesora)))].sort((a,b) => a.localeCompare(b,'es'));
+    // Todos los sectores de la ciudad (también los que nadie cubre), para comparar
+    const sectores = [...new Set((g.sectores[k] || []).concat(filasC.filter(l => l.sector).map(l => l.sector)))].sort((a,b) => a.localeCompare(b,'es'));
+    const cubre = (a, sec) => filasC.some(l => corto(l.asesora) === a && (l.sector || '') === sec);
+    const aoa = [[ciudad + ' · ' + tit(prov)], [], ['Sector'].concat(ases, ['Asesoras que lo cubren', 'Clientas etiquetadas'])];
+    const fila = (etq, sec) => { const marcas = ases.map(a => cubre(a, sec) ? '✓' : ''); const n = marcas.filter(Boolean).length;
+      return [etq].concat(marcas, [n || 'Nadie', ((conteo[k + '|' + sec] || {}).total) || 0]); };
+    if(filasC.some(l => !l.sector)) aoa.push(fila('(Ciudad entera · gira)', ''));
+    sectores.forEach(sec => aoa.push(fila(sec, sec)));
+    // Totales por asesora
+    aoa.push([]);
+    aoa.push(['Total sectores'].concat(ases.map(a => sectores.filter(sec => cubre(a, sec)).length)));
+    aoa.push(['Sin asesora'].concat([sectores.filter(sec => !ases.some(a => cubre(a, sec))).length]));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{wch:38}].concat(ases.map(() => ({wch:16})), [{wch:22},{wch:20}]);
+    ws['!freeze'] = { xSplit: 1, ySplit: 3 };
+    XLSX.utils.book_append_sheet(wb, ws, nombreHoja(ciudad));
   });
+
   // Resumen por asesora
   const res = {};
   lug.forEach(l => { const a = corto(l.asesora); const r = res[a] = res[a] || { ciudades: new Set(), sectores: 0, giras: 0, clientas: 0 };
     r.ciudades.add(l.ciudad); if(l.sector) r.sectores++; else r.giras++; r.clientas += (conteo[l.provincia + '|' + l.ciudad + '|' + (l.sector || '')] || {}).total || 0; });
-  const filasR = [['Asesora','Ciudades','Sectores','Ciudades de gira','Clientas etiquetadas']];
-  Object.entries(res).forEach(([a, r]) => filasR.push([a, r.ciudades.size, r.sectores, r.giras, r.clientas]));
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet(filas); ws['!cols'] = [{wch:22},{wch:14},{wch:18},{wch:38},{wch:9},{wch:20},{wch:14}];
-  const wr = XLSX.utils.aoa_to_sheet(filasR); wr['!cols'] = [{wch:22},{wch:10},{wch:10},{wch:16},{wch:20}];
-  XLSX.utils.book_append_sheet(wb, ws, 'Ciudades y sectores');
-  XLSX.utils.book_append_sheet(wb, wr, 'Resumen por asesora');
-  XLSX.writeFile(wb, usuario.rol === 'asesora' ? 'MIS_CIUDADES_Y_SECTORES.xlsx' : 'CIUDADES_Y_SECTORES_POR_ASESORA.xlsx');
+  const filasR = [['Asesora','Ciudades','Sectores','Ciudades de gira','Clientas etiquetadas','Lista de ciudades']];
+  Object.entries(res).sort((a,b) => a[0].localeCompare(b[0],'es')).forEach(([a, r]) => filasR.push([a, r.ciudades.size, r.sectores, r.giras, r.clientas, [...r.ciudades].sort().join(', ')]));
+  const wr = XLSX.utils.aoa_to_sheet(filasR); wr['!cols'] = [{wch:22},{wch:10},{wch:10},{wch:16},{wch:20},{wch:60}];
+  XLSX.utils.book_append_sheet(wb, wr, nombreHoja('Resumen por asesora'));
+  wb.SheetNames.unshift(wb.SheetNames.pop());        // el resumen va primero
+  XLSX.writeFile(wb, 'CIUDADES_Y_SECTORES_POR_ASESORA.xlsx');
 }
 
 async function _vlPost(metodo, cuerpo){
