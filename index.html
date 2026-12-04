@@ -357,6 +357,7 @@
     <div id="nav-documentos-subs" style="max-height:0;overflow:hidden;transition:max-height 0.25s ease">
       <div class="nav-sub-item" id="navsub-doc-importantes" onclick="navGoDocumentos('importantes')"><i class="ti ti-star" style="font-size:13px"></i>Importantes</div>
       <div class="nav-sub-item" id="navsub-doc-nsos" onclick="navGoDocumentos('nsos')"><i class="ti ti-certificate" style="font-size:13px"></i>NSOs</div>
+      <div class="nav-sub-item" id="navsub-doc-vacaciones" onclick="navGoDocumentos('vacaciones')"><i class="ti ti-beach" style="font-size:13px"></i>Vacaciones</div>
     </div>
     <div class="nav-divider"></div>
     <div class="nav-item" id="nav-reportes" style="display:none" onclick="navToggleGroup('nav-reportes-subs','nav-reportes-chevron','reportes')">
@@ -797,7 +798,7 @@ function navSetMod(mod){
 
 const MOD_LABELS = {
   ventas:'Inicio', visitas:'Visitas', kpis:'KPIs',
-  inventario:'Inventario', reportes:'Reportes', config:'Configuración', documentos:'Documentos', nsos:'NSOs', referidos:'Referidos', institutos_cli:'Institutos', bodegas:'Bodegas', lotes:'Caducidad', testers_inv:'Testers',
+  inventario:'Inventario', reportes:'Reportes', config:'Configuración', documentos:'Documentos', nsos:'NSOs', vacaciones:'Vacaciones', referidos:'Referidos', institutos_cli:'Institutos', bodegas:'Bodegas', lotes:'Caducidad', testers_inv:'Testers',
   capacitaciones:'Capacitaciones', institutos:'Institutos', cxc:'CXC', mercately_cli:'Base de Datos', asignacion:'Asignación', cartera_cli:'Cartera asignada', seguimiento_cli:'Seguimiento',
   giras:'Giras a Provincias', casas_abiertas:'Casas Abiertas',
   'visitas-plan':'Planificación Visitas'
@@ -851,6 +852,8 @@ function setMod(mod){
     renderDocumentos();
   } else if(mod==='nsos'){
     renderNsos();
+  } else if(mod==='vacaciones'){
+    renderVacaciones();
   } else if(mod==='referidos'){
     renderReferidos();
   } else if(mod==='institutos_cli'){
@@ -883,6 +886,206 @@ function setMod(mod){
   }
 }
 
+
+
+// ─── DOCUMENTOS → VACACIONES ───────────────────────────────────────────────
+// Art. 69 Código del Trabajo: 15 días por cada año completo de trabajo; desde el 6.º año,
+// un día adicional por cada año que pase de cinco (máximo 15 adicionales).
+// Pendientes = días ganados por años cumplidos − días tomados.
+// "En curso" es lo proporcional del año que todavía no se cumple: (días × 15) / 360.
+function vacE(v){ return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
+function vacFecha(iso){ const [y,m,d] = String(iso).split('-').map(Number); return new Date(y, m-1, d); }
+function vacIso(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+function vacFmt(iso){ if(!iso) return ''; const [y,m,d] = String(iso).split('-'); return d + '/' + m + '/' + y; }
+function vacMasAnios(iso, n){ const d = vacFecha(iso); const r = new Date(d.getFullYear()+n, d.getMonth(), d.getDate()); if(r.getMonth() !== d.getMonth()) r.setDate(0); return r; }
+function vacDias360(a, b){ // base comercial 360, contando el último día
+  const d1 = Math.min(a.getDate(), 30), d2 = Math.min(b.getDate(), 30);
+  return (b.getFullYear()-a.getFullYear())*360 + (b.getMonth()-a.getMonth())*30 + (d2-d1) + 1;
+}
+function vacCalcular(p, registros, corteIso){
+  const corte = vacFecha(corteIso), ing = vacFecha(p.fecha_ingreso);
+  let anios = 0; while(vacMasAnios(p.fecha_ingreso, anios+1) <= corte) anios++;
+  let ganados = 0; for(let k = 1; k <= anios; k++) ganados += 15 + Math.min(15, Math.max(0, k - 5));
+  const ultAniv = vacMasAnios(p.fecha_ingreso, anios), proxAniv = vacMasAnios(p.fecha_ingreso, anios+1);
+  const diasCurso = corte >= ing ? vacDias360(ultAniv, corte) : 0;
+  const tasa = 15 + Math.min(15, Math.max(0, (anios+1) - 5));
+  const enCurso = Math.round(diasCurso * tasa / 360 * 100) / 100;
+  const regs = registros.filter(r => r.personal_id === p.id);
+  const tomadosApp = regs.reduce((s, r) => s + (+r.dias || 0), 0);
+  const tomados = (+p.tomados_previos || 0) + tomadosApp;
+  let m = (corte.getFullYear()-ing.getFullYear())*12 + (corte.getMonth()-ing.getMonth());
+  let dd = corte.getDate() - ing.getDate(); if(dd < 0){ m--; dd += new Date(corte.getFullYear(), corte.getMonth(), 0).getDate(); }
+  const tiempo = corte < ing ? '—' : `${Math.floor(m/12)} a ${m%12} m ${dd} d`;
+  return { anios, ganados, tomados, tomadosApp, pendientes: Math.round((ganados - tomados)*100)/100, enCurso,
+    primerAnio: vacIso(vacMasAnios(p.fecha_ingreso, 1)), proxAniv: vacIso(proxAniv),
+    faltan: Math.round((proxAniv - corte)/86400000), tiempo, regs };
+}
+
+async function renderVacaciones(){
+  const main = document.getElementById('main');
+  main.innerHTML = '<div style="padding:30px;color:var(--muted)">Cargando vacaciones…</div>';
+  let d; try{ const r = await fetch('/api/vacaciones', { cache:'no-store' }); d = await r.json(); }catch(err){ d = { ok:false, error:err.message }; }
+  if(!d.ok){ main.innerHTML = `<div style="padding:30px;color:#b91c1c">${vacE(d.error||'No se pudo cargar')}</div>`; return; }
+  window._vac = d;
+  const corte = window._vacCorte || vacIso(new Date());
+  const activos = d.personal.filter(p => p.activo), inactivos = d.personal.filter(p => !p.activo);
+  const filas = activos.map(p => ({ p, c: vacCalcular(p, d.registros, corte) }));
+  const totPend = filas.reduce((s,x) => s + Math.max(0, x.c.pendientes), 0);
+  const prox = filas.filter(x => x.c.faltan >= 0 && x.c.faltan <= 60).sort((a,b) => a.c.faltan - b.c.faltan);
+  const th = 'padding:9px 10px;font-size:11px;color:var(--muted);text-transform:uppercase;white-space:nowrap;text-align:left';
+  const td = 'padding:9px 10px;font-size:13px;border-top:1px solid var(--border);white-space:nowrap';
+  const nombrePorId = Object.fromEntries(d.personal.map(p => [p.id, p.nombre]));
+  main.innerHTML = `
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+    <div style="font-size:16px;font-weight:600"><i class="ti ti-beach" style="margin-right:8px;color:var(--brown)"></i>Vacaciones</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <label style="font-size:12px;color:var(--muted)">Calcular al</label>
+      <input type="date" value="${corte}" onchange="window._vacCorte=this.value;renderVacaciones()" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+      <button onclick="vacRegistrar()" style="padding:8px 14px;border-radius:8px;border:none;background:var(--brown);color:white;font-size:13px;font-weight:600;cursor:pointer"><i class="ti ti-plus" style="margin-right:4px"></i>Registrar vacaciones</button>
+      <button onclick="vacPersona()" style="padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:white;font-size:13px;cursor:pointer"><i class="ti ti-user-plus" style="margin-right:4px"></i>Persona</button>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:14px">
+    <div class="card" style="padding:14px"><div style="font-size:12px;color:var(--muted)">Personal activo</div><div style="font-size:22px;font-weight:700">${activos.length}</div></div>
+    <div class="card" style="padding:14px"><div style="font-size:12px;color:var(--muted)">Días pendientes por tomar</div><div style="font-size:22px;font-weight:700;color:var(--brown)">${totPend.toLocaleString('es-EC')}</div></div>
+    <div class="card" style="padding:14px"><div style="font-size:12px;color:var(--muted)">Cumplen año en los próximos 60 días</div><div style="font-size:13px;margin-top:4px">${prox.length ? prox.map(x => `<b>${vacE(x.p.nombre.split(' ')[0])}</b> ${vacFmt(x.c.proxAniv)}`).join('<br>') : '—'}</div></div>
+  </div>
+  <div class="card" style="padding:0;overflow-x:auto;margin-bottom:14px">
+    <table style="width:100%;border-collapse:collapse">
+      <thead><tr>
+        <th style="${th}">Colaborador/a</th><th style="${th}">Cargo</th><th style="${th}">Fecha ingreso</th><th style="${th}">Tiempo trabajado</th>
+        <th style="${th}">Cumple 1 año</th><th style="${th}">Próximo aniversario</th><th style="${th};text-align:center">Años</th>
+        <th style="${th};text-align:right">Ganados</th><th style="${th};text-align:right">Tomados</th><th style="${th};text-align:right">Pendientes</th>
+        <th style="${th};text-align:right" title="Proporcional del año en curso (se gana completo al cumplir el año)">En curso</th><th style="${th}"></th>
+      </tr></thead>
+      <tbody>${filas.map(({p,c}) => `
+        <tr>
+          <td style="${td};font-weight:600">${vacE(p.nombre)}${p.nota ? `<div style="font-size:11px;font-weight:400;color:#b45309">${vacE(p.nota)}</div>` : ''}</td>
+          <td style="${td};font-size:12px">${vacE(p.cargo||'')}<div style="font-size:11px;color:var(--muted)">${vacE(p.grupo||'')}</div></td>
+          <td style="${td}">${vacFmt(p.fecha_ingreso)}</td>
+          <td style="${td};font-size:12px">${c.tiempo}</td>
+          <td style="${td}">${vacFmt(c.primerAnio)}${c.anios >= 1 ? ' <span style="color:#15803d;font-size:11px">✓</span>' : ''}</td>
+          <td style="${td}">${vacFmt(c.proxAniv)}<div style="font-size:11px;color:var(--muted)">en ${c.faltan} días</div></td>
+          <td style="${td};text-align:center">${c.anios}</td>
+          <td style="${td};text-align:right">${c.ganados}</td>
+          <td style="${td};text-align:right">${c.tomados}${c.tomadosApp ? `<div style="font-size:11px;color:var(--muted)">${p.tomados_previos||0} antes + ${c.tomadosApp} app</div>` : ''}</td>
+          <td style="${td};text-align:right;font-weight:700;color:${c.pendientes < 0 ? '#b91c1c' : (c.pendientes > 0 ? 'var(--brown)' : 'var(--muted)')}">${c.pendientes}${c.pendientes < 0 ? '<div style="font-size:10px;font-weight:400">anticipadas</div>' : ''}</td>
+          <td style="${td};text-align:right;color:var(--muted)">${c.enCurso}</td>
+          <td style="${td}">
+            <button onclick="vacRegistrar(${p.id})" title="Registrar vacaciones" style="border:1px solid #15803d;color:#15803d;background:white;border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px"><i class="ti ti-calendar-plus"></i></button>
+            <button onclick="vacPersona(${p.id})" title="Editar datos" style="border:1px solid var(--border);background:white;border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px"><i class="ti ti-pencil"></i></button>
+          </td>
+        </tr>`).join('')}</tbody>
+    </table>
+  </div>
+  <div class="card" style="padding:14px;margin-bottom:14px;font-size:12px;line-height:1.6;color:var(--muted)">
+    <b style="color:var(--text)">Cómo se calcula</b><br>
+    <b>Ganados:</b> 15 días por cada año completo de trabajo (Art. 69 Código del Trabajo); desde el 6.º año se suma 1 día por cada año que pase de cinco.<br>
+    <b>Pendientes:</b> ganados − tomados (los tomados antes de la app más los registrados aquí). Si es negativo, se tomaron días por adelantado.<br>
+    <b>En curso:</b> lo proporcional del año que todavía no se cumple: (días trabajados × 15) / 360. Ej.: 180 días → (180 × 15) / 360 = 7,5 días. Es referencial (sirve para liquidaciones); se gana completo al cumplir el año.
+  </div>
+  <div class="card" style="padding:0;overflow-x:auto">
+    <div style="padding:12px 14px;font-weight:600;font-size:14px">Vacaciones registradas</div>
+    ${d.registros.length ? `<table style="width:100%;border-collapse:collapse">
+      <thead><tr><th style="${th}">Colaborador/a</th><th style="${th}">Desde</th><th style="${th}">Hasta</th><th style="${th};text-align:right">Días</th><th style="${th}">Nota</th><th style="${th}">Registró</th><th style="${th}"></th></tr></thead>
+      <tbody>${d.registros.map(r => `<tr>
+        <td style="${td}">${vacE(nombrePorId[r.personal_id]||'—')}</td><td style="${td}">${vacFmt(r.desde)}</td><td style="${td}">${vacFmt(r.hasta)}</td>
+        <td style="${td};text-align:right;font-weight:600">${r.dias}</td><td style="${td};white-space:normal">${vacE(r.nota||'')}</td>
+        <td style="${td};font-size:12px;color:var(--muted)">${vacE(String(r.creado_por||'').split(' ')[0])}</td>
+        <td style="${td}"><button onclick="vacBorrar(${r.id})" title="Borrar" style="border:none;background:none;color:#b91c1c;cursor:pointer"><i class="ti ti-trash"></i></button></td></tr>`).join('')}</tbody></table>`
+      : '<div style="padding:0 14px 16px;font-size:13px;color:var(--muted)">Todavía no hay vacaciones registradas en la app.</div>'}
+  </div>
+  ${inactivos.length ? `<div style="margin-top:10px;font-size:12px;color:var(--muted)">Inactivos: ${inactivos.map(p => `<a href="#" onclick="vacPersona(${p.id});return false">${vacE(p.nombre)}</a>`).join(', ')}</div>` : ''}`;
+}
+
+function vacModal(html){
+  document.getElementById('vac-modal')?.remove();
+  const o = document.createElement('div'); o.id = 'vac-modal';
+  o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px';
+  o.innerHTML = `<div style="background:white;border-radius:12px;padding:20px;width:100%;max-width:420px;max-height:90vh;overflow:auto">${html}</div>`;
+  o.addEventListener('mousedown', ev => { if(ev.target === o) o.remove(); });
+  document.body.appendChild(o);
+}
+const _vacIn = 'width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;box-sizing:border-box';
+
+function vacRegistrar(pid){
+  const d = window._vac; if(!d) return;
+  const hoy = vacIso(new Date());
+  vacModal(`
+    <div style="font-size:15px;font-weight:600;margin-bottom:12px">Registrar vacaciones</div>
+    <label style="font-size:12px;color:var(--muted)">Colaborador/a</label>
+    <select id="vr-p" onchange="vacRecalc()" style="${_vacIn};margin-bottom:10px">${d.personal.filter(p => p.activo).map(p => `<option value="${p.id}" ${p.id===pid?'selected':''}>${vacE(p.nombre)}</option>`).join('')}</select>
+    <div style="display:flex;gap:8px;margin-bottom:10px">
+      <div style="flex:1"><label style="font-size:12px;color:var(--muted)">Desde</label><input id="vr-d" type="date" value="${hoy}" onchange="vacRecalc(true)" style="${_vacIn}"></div>
+      <div style="flex:1"><label style="font-size:12px;color:var(--muted)">Hasta</label><input id="vr-h" type="date" value="${hoy}" onchange="vacRecalc(true)" style="${_vacIn}"></div>
+    </div>
+    <label style="font-size:12px;color:var(--muted)">Días (corridos: incluye fines de semana y feriados)</label>
+    <input id="vr-n" type="number" step="0.5" min="0.5" value="1" oninput="vacRecalc()" style="${_vacIn};margin-bottom:10px">
+    <label style="font-size:12px;color:var(--muted)">Nota (opcional)</label>
+    <input id="vr-o" type="text" placeholder="Ej.: vacaciones de fin de año" style="${_vacIn};margin-bottom:10px">
+    <div id="vr-info" style="font-size:13px;padding:10px;border-radius:8px;background:#f8f5f2;margin-bottom:12px"></div>
+    <div id="vr-err" style="color:#b91c1c;font-size:12px;margin-bottom:8px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button onclick="document.getElementById('vac-modal').remove()" style="padding:8px 14px;border-radius:8px;border:1px solid var(--border);background:white;cursor:pointer">Cancelar</button>
+      <button onclick="vacGuardarRegistro(this)" style="padding:8px 14px;border-radius:8px;border:none;background:var(--brown);color:white;font-weight:600;cursor:pointer">Guardar</button>
+    </div>`);
+  vacRecalc(true);
+}
+function vacRecalc(desdeFechas){
+  const d = window._vac; const pid = +document.getElementById('vr-p').value;
+  const de = document.getElementById('vr-d').value, ha = document.getElementById('vr-h').value;
+  const n = document.getElementById('vr-n');
+  if(desdeFechas && de && ha && ha >= de) n.value = Math.round((vacFecha(ha) - vacFecha(de)) / 86400000) + 1;
+  const p = d.personal.find(x => x.id === pid); if(!p) return;
+  const c = vacCalcular(p, d.registros, window._vacCorte || vacIso(new Date()));
+  const queda = Math.round((c.pendientes - (+n.value || 0)) * 100) / 100;
+  document.getElementById('vr-info').innerHTML = `Pendientes: <b>${c.pendientes}</b> días · Se toma: <b>${+n.value || 0}</b><br>Le quedarían: <b style="color:${queda < 0 ? '#b91c1c' : '#15803d'}">${queda} días</b>${queda < 0 ? ' <span style="font-size:11px">(se adelantan días que todavía no gana)</span>' : ''}`;
+}
+async function vacGuardarRegistro(btn){
+  const body = { personal_id: +document.getElementById('vr-p').value, desde: document.getElementById('vr-d').value, hasta: document.getElementById('vr-h').value,
+    dias: +document.getElementById('vr-n').value, nota: document.getElementById('vr-o').value.trim() };
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/vacaciones/registro', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const j = await r.json(); if(!j.ok) throw new Error(j.error || 'error');
+    document.getElementById('vac-modal')?.remove(); renderVacaciones();
+  }catch(err){ document.getElementById('vr-err').textContent = err.message; btn.disabled = false; }
+}
+async function vacBorrar(id){
+  if(!confirm('¿Borrar este registro de vacaciones? Los días vuelven a quedar pendientes.')) return;
+  const r = await fetch('/api/vacaciones/registro/' + id, { method:'DELETE' }); const j = await r.json();
+  if(!j.ok) alert(j.error || 'No se pudo'); renderVacaciones();
+}
+function vacPersona(id){
+  const p = (window._vac.personal.find(x => x.id === id)) || { nombre:'', cargo:'', grupo:'Ventas', fecha_ingreso:'', tomados_previos:0, nota:'', activo:true };
+  vacModal(`
+    <div style="font-size:15px;font-weight:600;margin-bottom:12px">${id ? 'Editar persona' : 'Agregar persona'}</div>
+    <label style="font-size:12px;color:var(--muted)">Nombre</label><input id="vp-n" value="${vacE(p.nombre)}" style="${_vacIn};margin-bottom:10px">
+    <label style="font-size:12px;color:var(--muted)">Cargo</label><input id="vp-c" value="${vacE(p.cargo||'')}" style="${_vacIn};margin-bottom:10px">
+    <label style="font-size:12px;color:var(--muted)">Grupo</label>
+    <select id="vp-g" style="${_vacIn};margin-bottom:10px">${['Ventas','Administrativo','Bodega','Otro'].map(g => `<option ${g===p.grupo?'selected':''}>${g}</option>`).join('')}</select>
+    <label style="font-size:12px;color:var(--muted)">Fecha de ingreso</label><input id="vp-f" type="date" value="${p.fecha_ingreso||''}" style="${_vacIn};margin-bottom:10px">
+    <label style="font-size:12px;color:var(--muted)">Días tomados antes de usar la app</label><input id="vp-t" type="number" step="0.5" value="${p.tomados_previos||0}" style="${_vacIn};margin-bottom:10px">
+    <label style="font-size:12px;color:var(--muted)">Nota (opcional)</label><input id="vp-o" value="${vacE(p.nota||'')}" placeholder="Ej.: licencia de maternidad" style="${_vacIn};margin-bottom:10px">
+    ${id ? `<label style="font-size:13px;display:flex;gap:6px;align-items:center;margin-bottom:10px"><input id="vp-a" type="checkbox" ${p.activo?'checked':''}> Activo (desmarca si ya no trabaja)</label>` : ''}
+    <div id="vp-err" style="color:#b91c1c;font-size:12px;margin-bottom:8px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button onclick="document.getElementById('vac-modal').remove()" style="padding:8px 14px;border-radius:8px;border:1px solid var(--border);background:white;cursor:pointer">Cancelar</button>
+      <button onclick="vacGuardarPersona(${id||0}, this)" style="padding:8px 14px;border-radius:8px;border:none;background:var(--brown);color:white;font-weight:600;cursor:pointer">Guardar</button>
+    </div>`);
+}
+async function vacGuardarPersona(id, btn){
+  const body = { id: id || null, nombre: document.getElementById('vp-n').value.trim(), cargo: document.getElementById('vp-c').value.trim(),
+    grupo: document.getElementById('vp-g').value, fecha_ingreso: document.getElementById('vp-f').value,
+    tomados_previos: +document.getElementById('vp-t').value || 0, nota: document.getElementById('vp-o').value.trim(),
+    activo: id ? document.getElementById('vp-a').checked : true };
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/vacaciones/personal', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const j = await r.json(); if(!j.ok) throw new Error(j.error || 'error');
+    document.getElementById('vac-modal')?.remove(); renderVacaciones();
+  }catch(err){ document.getElementById('vp-err').textContent = err.message; btn.disabled = false; }
+}
 
 // ─── MÓDULO DOCUMENTOS (PDFs) ───────────────────────────────────────────────
 // Quién puede subir y eliminar documentos. Ver y descargar queda para cualquiera que
@@ -11843,7 +12046,7 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     // El permiso "documentos" gobierna Documentos (Importantes + NSOs), Referidos e Institutos
     if(!modulos.includes('documentos')){
-      ['navsub-referidos','navsub-institutos-cli','navsub-doc-importantes','navsub-doc-nsos','nav-documentos'].forEach(idEl=>{
+      ['navsub-referidos','navsub-institutos-cli','navsub-doc-importantes','navsub-doc-nsos','navsub-doc-vacaciones','nav-documentos'].forEach(idEl=>{
         const el = document.getElementById(idEl); if(el) el.style.display = 'none';
       });
     }
@@ -16298,10 +16501,10 @@ function navGoInventario(tab){
 }
 
 function navGoDocumentos(tab){
-  navSetMod(tab === 'nsos' ? 'nsos' : 'documentos');
+  navSetMod(tab === 'nsos' ? 'nsos' : (tab === 'vacaciones' ? 'vacaciones' : 'documentos'));
   setTimeout(()=>{
     document.querySelectorAll('.nav-sub-item').forEach(s=>s.classList.remove('active'));
-    document.getElementById('navsub-doc-'+(tab==='nsos'?'nsos':'importantes'))?.classList.add('active');
+    document.getElementById('navsub-doc-'+(['nsos','vacaciones'].includes(tab)?tab:'importantes'))?.classList.add('active');
     const subs = document.getElementById('nav-documentos-subs');
     const chev = document.getElementById('nav-documentos-chevron');
     if(subs) subs.style.maxHeight = '300px';

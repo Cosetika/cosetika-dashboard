@@ -1796,6 +1796,16 @@ function bloquearSiNoRol(req, res, roles){
   return true;
 }
 
+// Vacaciones: lo ve y lo edita quien tiene acceso al panel de Documentos (y el admin)
+async function bloquearSiNoVacaciones(req, res){
+  const s = leerSesion(req);
+  if (s && s.rol === 'admin') return false;
+  if (s && s.id && (await modulosDe(s.id)).includes('documentos')) return false;
+  res.writeHead(403, {'Content-Type':'application/json'});
+  res.end(JSON.stringify({ ok:false, error: 'Tu usuario no tiene acceso a Vacaciones (permiso "Documentos").' }));
+  return true;
+}
+
 // Permiso para subir o eliminar documentos. El token de sesión no lleva los módulos
 // (y las sesiones duran 180 días), así que se consulta la tabla: así el permiso aplica
 // al instante, sin obligar a nadie a volver a entrar.
@@ -4393,6 +4403,16 @@ async function initDB() {
         sector VARCHAR(160), ciudad VARCHAR(120), visitado_at TIMESTAMP DEFAULT NOW(), lat DOUBLE PRECISION, lng DOUBLE PRECISION,
         UNIQUE (asesora, fecha, pin_id)
       );
+      -- Vacaciones del personal: quién es, desde cuándo trabaja y qué días se ha tomado
+      CREATE TABLE IF NOT EXISTS vac_personal (
+        id SERIAL PRIMARY KEY, nombre VARCHAR(200) NOT NULL, cargo VARCHAR(200), grupo VARCHAR(60),
+        fecha_ingreso DATE NOT NULL, tomados_previos NUMERIC(8,2) DEFAULT 0, nota TEXT,
+        activo BOOLEAN DEFAULT true, creado_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS vac_registros (
+        id SERIAL PRIMARY KEY, personal_id INTEGER NOT NULL, desde DATE NOT NULL, hasta DATE NOT NULL,
+        dias NUMERIC(8,2) NOT NULL, nota TEXT, creado_por VARCHAR(200), creado_at TIMESTAMP DEFAULT NOW()
+      );
       -- Última ubicación de cada asesora mientras tiene la app abierta (ubicación en vivo)
       CREATE TABLE IF NOT EXISTS ubicacion_asesoras (
         usuario_id INTEGER PRIMARY KEY, nombre VARCHAR(255), lat DOUBLE PRECISION, lng DOUBLE PRECISION,
@@ -4429,7 +4449,7 @@ async function initDB() {
     console.log('DB inicializada');
   } catch(e) { console.error('Error DB:', e.message); }
 }
-initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => sembrarGirasV2()).then(() => limpiarPlanificacionDuplicada()).then(() => etiquetasDesdePlanificacionInicial()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
+initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => sembrarGirasV2()).then(() => limpiarPlanificacionDuplicada()).then(() => sembrarVacaciones()).then(() => etiquetasDesdePlanificacionInicial()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
 programarRegeneracionDiaria();
 
 // Primera carga del catálogo de lugares: capitales y ciudades principales de cada
@@ -4554,6 +4574,28 @@ const CANTON_PROV = { BUCAY:'GUAYAS', NARANJAL:'GUAYAS', DAULE:'GUAYAS', MILAGRO
   QUEVEDO:'LOS RÍOS', BABAHOYO:'LOS RÍOS', CHONE:'MANABÍ', BAHIA:'MANABÍ', 'BAHIA DE CARAQUEZ':'MANABÍ', MANTA:'MANABÍ', JIPIJAPA:'MANABÍ',
   PASAJE:'EL ORO', 'SANTA ROSA':'EL ORO', HUAQUILLAS:'EL ORO', MACHALA:'EL ORO', 'LA MANA':'COTOPAXI', SALCEDO:'COTOPAXI', BANOS:'TUNGURAHUA',
   OTAVALO:'IMBABURA', CAYAMBE:'PICHINCHA', TULCAN:'CARCHI', SALINAS:'SANTA ELENA', 'LA LIBERTAD':'SANTA ELENA' };
+// Personal inicial de vacaciones (Excel VACACIONES de nómina, diciembre 2026).
+// "tomados_previos" son los días que ya se habían tomado antes de llevar el registro en la app.
+async function sembrarVacaciones(){
+  try {
+    const c = await pool.query('SELECT COUNT(*)::int n FROM vac_personal');
+    if (c.rows[0].n > 0) return;
+    const P = [
+      ['Alexandra Espinoza','Asesor Comercial','Ventas','2026-10-01',0,null],
+      ['Ana Katherine Andrango Barragán','Marketing','Administrativo','2025-06-01',10,null],
+      ['Daniela Villegas','Asesor Comercial','Ventas','2025-07-14',15,null],
+      ['Fernanda Gándara','Asesor Comercial','Ventas','2026-09-07',0,null],
+      ['Fernando Espíndola','Gerente Comercial','Ventas','2025-01-01',0,null],
+      ['Giovanna Portilla','Asesor Comercial','Ventas','2024-06-01',29,null],
+      ['Karen Mora','Asesor Comercial','Ventas','2026-05-01',0,null],
+      ['María Fernanda Carrillo Taipe','Asistente Administrativa Operativa','Administrativo','2026-07-01',0,null],
+      ['María José Añazco','Asistente Administrativa','Administrativo','2024-06-01',18,'Licencia de maternidad']
+    ];
+    for (const x of P) await pool.query('INSERT INTO vac_personal (nombre,cargo,grupo,fecha_ingreso,tomados_previos,nota) VALUES ($1,$2,$3,$4,$5,$6)', x);
+    console.log('Vacaciones: personal inicial cargado');
+  } catch(e) { console.log('Sembrar vacaciones:', e.message); }
+}
+
 // Filas de planificación repetidas por guardados simultáneos: copias idénticas en todo
 // (día, ciudad, sector, clienta, observaciones, marcas). Se deja solo la primera.
 async function limpiarPlanificacionDuplicada(){
@@ -12998,6 +13040,49 @@ function metricasImportacion(r){
     return;
   }
   // ─── UBICACIÓN EN VIVO: la app abierta de cada asesora manda su posición ─────────
+  // ─── VACACIONES (permiso Documentos) ───
+  if (urlPath === '/api/vacaciones' && req.method === 'GET') {
+    if (await bloquearSiNoVacaciones(req, res)) return;
+    try {
+      const p = await pool.query(`SELECT id, nombre, cargo, grupo, to_char(fecha_ingreso,'YYYY-MM-DD') fecha_ingreso, tomados_previos::float tomados_previos, nota, activo FROM vac_personal ORDER BY activo DESC, nombre`);
+      const r = await pool.query(`SELECT id, personal_id, to_char(desde,'YYYY-MM-DD') desde, to_char(hasta,'YYYY-MM-DD') hasta, dias::float dias, nota, creado_por, creado_at FROM vac_registros ORDER BY desde DESC, id DESC`);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, personal: p.rows, registros: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/vacaciones/personal' && req.method === 'POST') {
+    if (await bloquearSiNoVacaciones(req, res)) return;
+    try {
+      const b = await bodyJSON(req);
+      if (!String(b.nombre||'').trim() || !/^\d{4}-\d{2}-\d{2}$/.test(b.fecha_ingreso||'')) throw new Error('Falta el nombre o la fecha de ingreso');
+      const v = [String(b.nombre).trim(), b.cargo||'', b.grupo||'', b.fecha_ingreso, parseFloat(b.tomados_previos)||0, b.nota||'', b.activo !== false];
+      if (b.id) await pool.query('UPDATE vac_personal SET nombre=$1,cargo=$2,grupo=$3,fecha_ingreso=$4,tomados_previos=$5,nota=$6,activo=$7 WHERE id=$8', [...v, b.id]);
+      else await pool.query('INSERT INTO vac_personal (nombre,cargo,grupo,fecha_ingreso,tomados_previos,nota,activo) VALUES ($1,$2,$3,$4,$5,$6,$7)', v);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/vacaciones/registro' && req.method === 'POST') {
+    if (await bloquearSiNoVacaciones(req, res)) return;
+    try {
+      const b = await bodyJSON(req); const s0 = leerSesion(req) || {};
+      const ok = x => /^\d{4}-\d{2}-\d{2}$/.test(x||'');
+      if (!parseInt(b.personal_id) || !ok(b.desde) || !ok(b.hasta) || b.hasta < b.desde) throw new Error('Revisa la persona y las fechas');
+      const dias = parseFloat(b.dias); if (!(dias > 0)) throw new Error('Los días deben ser mayores a 0');
+      await pool.query('INSERT INTO vac_registros (personal_id,desde,hasta,dias,nota,creado_por) VALUES ($1,$2,$3,$4,$5,$6)', [parseInt(b.personal_id), b.desde, b.hasta, dias, b.nota||'', s0.nombre||'']);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath.startsWith('/api/vacaciones/registro/') && req.method === 'DELETE') {
+    if (await bloquearSiNoVacaciones(req, res)) return;
+    try {
+      await pool.query('DELETE FROM vac_registros WHERE id=$1', [parseInt(urlPath.split('/').pop())]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+
   if (urlPath === '/api/ubicacion' && req.method === 'POST') {
     try {
       const b = await bodyJSON(req); const s0 = req.sesion || {};
