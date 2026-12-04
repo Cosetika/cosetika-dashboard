@@ -11377,7 +11377,13 @@ async function marcarCompraPlan(i, campo, checked){
   await autoGuardarPlanificacion();
 }
 
-async function autoGuardarPlanificacion(){
+// Los guardados de planificación van en fila, uno detrás de otro (nunca dos a la vez)
+let _colaPlan = Promise.resolve();
+function autoGuardarPlanificacion(){
+  const t = _colaPlan.then(() => _autoGuardarPlanificacion()).catch(() => {});
+  _colaPlan = t; return t;
+}
+async function _autoGuardarPlanificacion(){
   const tbody = document.getElementById('plan-tbody');
   if(!tbody){ console.error('plan-tbody no encontrado'); return; }
   const rows = [];
@@ -11452,7 +11458,7 @@ async function guardarPlanificacion(asesora, semanaKey){
     window._guardandoPlan = false;
     if(btnGuardar){ btnGuardar.disabled = false; btnGuardar.style.opacity = ''; btnGuardar.style.cursor = ''; }
   };
-  try { return await _guardarPlanificacion(asesora, semanaKey); }
+  try { const t = _colaPlan.then(() => _guardarPlanificacion(asesora, semanaKey)); _colaPlan = t.catch(() => {}); return await t; }
   finally { setTimeout(liberar, 600); }
 }
 

@@ -4429,7 +4429,7 @@ async function initDB() {
     console.log('DB inicializada');
   } catch(e) { console.error('Error DB:', e.message); }
 }
-initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => sembrarGirasV2()).then(() => etiquetasDesdePlanificacionInicial()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
+initDB().then(() => sembrarGeo()).then(() => sembrarAsesorLugares()).then(() => sembrarGirasV2()).then(() => limpiarPlanificacionDuplicada()).then(() => etiquetasDesdePlanificacionInicial()).then(() => cargarDataDesdeDB()).then(() => cargarInventarioDesdeDB()).then(() => cargarProvinciasOverrideDesdeDB()).then(() => cargarSkuPorMarcaDesdeDB()).then(() => cargarMercatelyMetasDesdeDB()).then(() => cargarContificoClientesMetasDesdeDB()).catch(e => console.error('Error init:', e.message));
 programarRegeneracionDiaria();
 
 // Primera carga del catálogo de lugares: capitales y ciudades principales de cada
@@ -4554,6 +4554,23 @@ const CANTON_PROV = { BUCAY:'GUAYAS', NARANJAL:'GUAYAS', DAULE:'GUAYAS', MILAGRO
   QUEVEDO:'LOS RÍOS', BABAHOYO:'LOS RÍOS', CHONE:'MANABÍ', BAHIA:'MANABÍ', 'BAHIA DE CARAQUEZ':'MANABÍ', MANTA:'MANABÍ', JIPIJAPA:'MANABÍ',
   PASAJE:'EL ORO', 'SANTA ROSA':'EL ORO', HUAQUILLAS:'EL ORO', MACHALA:'EL ORO', 'LA MANA':'COTOPAXI', SALCEDO:'COTOPAXI', BANOS:'TUNGURAHUA',
   OTAVALO:'IMBABURA', CAYAMBE:'PICHINCHA', TULCAN:'CARCHI', SALINAS:'SANTA ELENA', 'LA LIBERTAD':'SANTA ELENA' };
+// Filas de planificación repetidas por guardados simultáneos: copias idénticas en todo
+// (día, ciudad, sector, clienta, observaciones, marcas). Se deja solo la primera.
+async function limpiarPlanificacionDuplicada(){
+  try {
+    const r = await pool.query(`
+      DELETE FROM planificacion p USING planificacion q
+      WHERE q.asesora = p.asesora AND q.semana = p.semana AND q.id < p.id
+        AND COALESCE(q.dia,'') = COALESCE(p.dia,'') AND COALESCE(q.ciudad,'') = COALESCE(p.ciudad,'')
+        AND COALESCE(q.sector,'') = COALESCE(p.sector,'') AND COALESCE(q.cliente,'') = COALESCE(p.cliente,'')
+        AND COALESCE(q.observaciones,'') = COALESCE(p.observaciones,'') AND COALESCE(q.coordinado,false) = COALESCE(p.coordinado,false)
+        AND COALESCE(q.visitado_at::text,'') = COALESCE(p.visitado_at::text,'')
+        AND COALESCE(q.primera_compra_at::text,'') = COALESCE(p.primera_compra_at::text,'')
+        AND COALESCE(q.recompra_at::text,'') = COALESCE(p.recompra_at::text,'')`);
+    if (r.rowCount) console.log('Planificación: ' + r.rowCount + ' filas duplicadas eliminadas');
+  } catch(e) { console.log('Limpieza planificación:', e.message); }
+}
+
 async function sembrarGirasV2(){
   try {
     if (await getConfigApp('asesor_lugares_giras_v2', null)) return;
@@ -6470,6 +6487,9 @@ const server = http.createServer(async (req, res) => {
       // esto, dos guardados simultáneos (doble clic o reintento de red) se entrelazaban —
       // ambos borraban y después ambos insertaban, dejando la planificación por duplicado.
       await cli.query('BEGIN');
+      // Candado por asesora+semana: el segundo guardado espera a que termine el primero.
+      // Sin esto, dos guardados al mismo tiempo dejaban la planificación por duplicado.
+      await cli.query('SELECT pg_advisory_xact_lock(hashtext($1))', [asesora + '|' + semana]);
       await cli.query('DELETE FROM planificacion WHERE asesora=$1 AND semana=$2',[asesora,semana]);
       for (const fila of limpias) {
         await cli.query('INSERT INTO planificacion(asesora,semana,dia,sector,cliente,coordinado,visitado_at,primera_compra_at,recompra_at,observaciones,ciudad) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
