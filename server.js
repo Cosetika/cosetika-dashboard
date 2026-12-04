@@ -4382,6 +4382,22 @@ async function initDB() {
         creado_at TIMESTAMP DEFAULT NOW(), actualizado_at TIMESTAMP DEFAULT NOW()
       );
       ALTER TABLE mapa_pines ADD COLUMN IF NOT EXISTS creado_por VARCHAR(255);
+      -- Rutas: el plan de un día queda fijo (para que no cambie al marcar visitas) y las
+      -- visitas marcadas en cada parada
+      CREATE TABLE IF NOT EXISTS ruta_planes (
+        asesora VARCHAR(255) NOT NULL, fecha DATE NOT NULL, datos TEXT, creado_at TIMESTAMP DEFAULT NOW(),
+        PRIMARY KEY (asesora, fecha)
+      );
+      CREATE TABLE IF NOT EXISTS ruta_visitas (
+        id SERIAL PRIMARY KEY, asesora VARCHAR(255), fecha DATE, pin_id INTEGER, cliente_id VARCHAR(60), titulo VARCHAR(300),
+        sector VARCHAR(160), ciudad VARCHAR(120), visitado_at TIMESTAMP DEFAULT NOW(), lat DOUBLE PRECISION, lng DOUBLE PRECISION,
+        UNIQUE (asesora, fecha, pin_id)
+      );
+      -- Última ubicación de cada asesora mientras tiene la app abierta (ubicación en vivo)
+      CREATE TABLE IF NOT EXISTS ubicacion_asesoras (
+        usuario_id INTEGER PRIMARY KEY, nombre VARCHAR(255), lat DOUBLE PRECISION, lng DOUBLE PRECISION,
+        precision_m INTEGER, at TIMESTAMP DEFAULT NOW()
+      );
       -- Clientas creadas en Mercately desde la app (registro de quién y cuándo)
       CREATE TABLE IF NOT EXISTS mercately_creados (
         id SERIAL PRIMARY KEY, cliente_id VARCHAR(40), nombre VARCHAR(300), telefono VARCHAR(40),
@@ -12928,6 +12944,60 @@ function metricasImportacion(r){
   // clientas mapeadas en esos sectores ordenadas para recorrer menos, 3) hora de cada
   // visita: 9:00 a 18:00 con almuerzo de 13:00 a 14:00, entre 6 y 8 visitas.
   // Para días futuros se simula la semana: lo propuesto un día cuenta como visitado.
+  // Marca en cada parada si ya se visitó (y a qué hora)
+  async function rutaConVisitas(resp){
+    const r = await pool.query(`SELECT pin_id, visitado_at FROM ruta_visitas WHERE UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($1)) AND fecha = $2`, [resp.asesora, resp.fecha]);
+    const m = {}; r.rows.forEach(x => { m[x.pin_id] = x.visitado_at; });
+    (resp.paradas || []).forEach(p => { p.visitado_at = m[p.id] || null; });
+    resp.visitadas = (resp.paradas || []).filter(p => p.visitado_at).length;
+    return resp;
+  }
+  // Marcar / desmarcar la visita de una parada. La asesora solo la suya.
+  if (urlPath === '/api/rutas/visita' && req.method === 'POST') {
+    try {
+      const b = await bodyJSON(req);
+      const alc = await mcyAlcance(req, { plan: true });
+      const asesora = alc.todo ? String(b.asesora || '') : alc.nombre;
+      const fecha = String(b.fecha || '').substring(0, 10), pin = parseInt(b.pin_id);
+      if (!asesora || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) || !pin) throw new Error('Datos incompletos');
+      if (b.desmarcar) await pool.query(`DELETE FROM ruta_visitas WHERE asesora=$1 AND fecha=$2 AND pin_id=$3`, [asesora, fecha, pin]);
+      else {
+        await pool.query(`INSERT INTO ruta_visitas (asesora, fecha, pin_id, cliente_id, titulo, sector, ciudad, lat, lng) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          ON CONFLICT (asesora, fecha, pin_id) DO UPDATE SET visitado_at = NOW(), lat = $8, lng = $9`,
+          [asesora, fecha, pin, b.cliente_id || null, String(b.titulo||'').substring(0,300), String(b.sector||'').substring(0,160), String(b.ciudad||'').substring(0,120),
+           isFinite(parseFloat(b.lat)) ? parseFloat(b.lat) : null, isFinite(parseFloat(b.lng)) ? parseFloat(b.lng) : null]);
+        // La primera visita del día en un sector cuenta como visita al sector (para su semáforo)
+        if (b.sector) {
+          const ya = await pool.query(`SELECT 1 FROM visitas WHERE lugar=$1 AND asesora=$2 AND fecha::date = $3::date LIMIT 1`, [b.sector, asesora, fecha]);
+          if (!ya.rows.length) await pool.query(`INSERT INTO visitas (lugar, tipo, asesora, fecha) VALUES ($1,'sector',$2,NOW())`, [b.sector, asesora]);
+        }
+      }
+      const r = await pool.query(`SELECT visitado_at FROM ruta_visitas WHERE asesora=$1 AND fecha=$2 AND pin_id=$3`, [asesora, fecha, pin]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, visitado_at: r.rows[0] ? r.rows[0].visitado_at : null }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  // ─── UBICACIÓN EN VIVO: la app abierta de cada asesora manda su posición ─────────
+  if (urlPath === '/api/ubicacion' && req.method === 'POST') {
+    try {
+      const b = await bodyJSON(req); const s0 = req.sesion || {};
+      const lat = parseFloat(b.lat), lng = parseFloat(b.lng);
+      if (!s0.id || !isFinite(lat) || !isFinite(lng)) throw new Error('Datos incompletos');
+      await pool.query(`INSERT INTO ubicacion_asesoras (usuario_id, nombre, lat, lng, precision_m, at) VALUES ($1,$2,$3,$4,$5,NOW())
+        ON CONFLICT (usuario_id) DO UPDATE SET nombre=$2, lat=$3, lng=$4, precision_m=$5, at=NOW()`, [s0.id, s0.nombre || '', lat, lng, Math.round(parseFloat(b.precision) || 0)]);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true }));
+    } catch(e) { res.writeHead(400,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
+  if (urlPath === '/api/ubicacion/en-vivo' && req.method === 'GET') {
+    try {
+      const s0 = req.sesion || {};
+      if (!['admin','jefa_ventas'].includes(s0.rol)) { res.writeHead(403,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:'Solo administración'})); return; }
+      const r = await pool.query(`SELECT nombre, lat, lng, precision_m, at FROM ubicacion_asesoras WHERE at > NOW() - INTERVAL '12 hours' ORDER BY nombre`);
+      res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asesoras: r.rows }));
+    } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
+    return;
+  }
   const RUTA_CFG_DEF = { inicio: 9*60, fin: 18*60, alm_ini: 13*60, alm_fin: 14*60, min_visita: 40, vel_kmh: 20, min_visitas: 6, max_visitas: 8 };
   if (urlPath === '/api/rutas/propuesta' && req.method === 'GET') {
     try {
@@ -12938,6 +13008,12 @@ function metricasImportacion(r){
       let cfg = RUTA_CFG_DEF; try { cfg = Object.assign({}, RUTA_CFG_DEF, JSON.parse(await getConfigApp('rutas_config', '{}') || '{}')); } catch(e) {}
       const hoy = nowEC(); const hoyIso = `${hoy.getFullYear()}-${String(hoy.getMonth()+1).padStart(2,'0')}-${String(hoy.getDate()).padStart(2,'0')}`;
       const fecha = /^\d{4}-\d{2}-\d{2}$/.test(q.get('fecha') || '') ? q.get('fecha') : hoyIso;
+      // ¿Ya hay un plan fijo para ese día? Se devuelve tal cual, con sus visitas marcadas
+      if (!q.get('recalcular')) {
+        const fijo = await pool.query(`SELECT datos FROM ruta_planes WHERE UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($1)) AND fecha = $2`, [asesora, fecha]);
+        if (fijo.rows.length) { const resp = JSON.parse(fijo.rows[0].datos); resp.fijo = true; await rutaConVisitas(resp);
+          res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(resp)); return; }
+      }
       const dF = new Date(fecha + 'T12:00:00');
       if (dF.getDay() === 0 || dF.getDay() === 6) { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ ok:true, asesora, fecha, finde:true, paradas:[], sectores:[], semana:[] })); return; }
       const km = (a, b, c, d) => { const r = Math.PI/180, x = (d-b)*r*Math.cos((a+c)/2*r), y = (c-a)*r; return Math.sqrt(x*x+y*y)*6371; };
@@ -13029,9 +13105,14 @@ function metricasImportacion(r){
       if (!ubicados.length) aviso = 'Sus sectores todavía no están ubicados en el mapa (Mapas → Ubicar sectores).';
       else if (!paradas.length) aviso = 'No hay clientas mapeadas en el sector propuesto. Visita el sector y mapea clientas con "Mapear clienta aquí".';
       else if (paradas.length < cfg.min_visitas) aviso = 'Solo hay ' + paradas.length + ' clientas mapeadas en este sector: completa la jornada con clientas nuevas del barrio.';
+      const respuesta = { ok:true, asesora, fecha, cfg: { inicio: hhmm(cfg.inicio), fin: hhmm(cfg.fin), almuerzo: hhmm(cfg.alm_ini) + '–' + hhmm(cfg.alm_fin), min_visita: cfg.min_visita },
+        sectores: sectoresRes, paradas, semana, sin_ubicar: sec.length - ubicados.length, aviso };
+      // El plan de hoy (y de días pasados) queda fijo: así marcar visitas no lo cambia
+      if (fecha <= hoyIso && paradas.length && !q.get('recalcular'))
+        await pool.query(`INSERT INTO ruta_planes (asesora, fecha, datos) VALUES ($1,$2,$3) ON CONFLICT (asesora, fecha) DO NOTHING`, [asesora, fecha, JSON.stringify(respuesta)]);
+      await rutaConVisitas(respuesta);
       res.writeHead(200,{'Content-Type':'application/json'});
-      res.end(JSON.stringify({ ok:true, asesora, fecha, cfg: { inicio: hhmm(cfg.inicio), fin: hhmm(cfg.fin), almuerzo: hhmm(cfg.alm_ini) + '–' + hhmm(cfg.alm_fin), min_visita: cfg.min_visita },
-        sectores: sectoresRes, paradas, semana, sin_ubicar: sec.length - ubicados.length, aviso }));
+      res.end(JSON.stringify(respuesta));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
     return;
   }

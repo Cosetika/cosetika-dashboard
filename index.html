@@ -4326,6 +4326,7 @@ async function renderMapas(){
             return `<button onclick="window._mapaColor='${k}';renderMapas()" style="padding:7px 14px;border:none;font-size:12px;cursor:pointer;background:${on?'var(--brown)':'white'};color:${on?'white':'var(--text)'};font-weight:${on?600:400}">${l}</button>`; }).join('')}
         </div>
         <label style="font-size:12px;display:flex;align-items:center;gap:5px"><input type="checkbox" ${window._mapaPuntos!==false?'checked':''} onchange="window._mapaPuntos=this.checked;renderMapas()" style="accent-color:#A0684A"> Clientas</label>
+        ${['admin','jefa_ventas'].includes((window.usuarioActual||{}).rol) ? `<label style="font-size:12px;display:flex;align-items:center;gap:5px"><input type="checkbox" ${window._mapaVivo!==false?'checked':''} onchange="window._mapaVivo=this.checked;renderMapas()" style="accent-color:#2563eb"> Asesoras en vivo</label>` : ''}
 
         <button onclick="mapaMapear('gps')" style="padding:7px 13px;border:none;background:#15803d;color:white;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-current-location" style="margin-right:4px"></i>Mapear clienta aquí</button>
         <button onclick="mapaMapear('tocar')" style="padding:7px 13px;border:1px solid #15803d;background:white;color:#15803d;border-radius:8px;font-size:12px;cursor:pointer;font-weight:600"><i class="ti ti-hand-finger" style="margin-right:4px"></i>Tocar en el mapa</button>
@@ -4400,6 +4401,10 @@ async function renderMapas(){
             icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 }, label: { text: nombre, fontSize: op.siempre ? '14px' : '11px', fontWeight: '700', color: '#1f2937' } });
           if(!op.siempre) etiquetas.push(et); },
         alTocar(fn){ map.addListener('click', ev => fn(ev.latLng.lat(), ev.latLng.lng())); },
+        vivo(lat, lng, txt, col, html){ const m = new google.maps.Marker({ position:{ lat, lng }, map, zIndex: 60,
+            icon: { path: google.maps.SymbolPath.CIRCLE, scale: 14, fillColor: col, fillOpacity: 1, strokeColor: 'white', strokeWeight: 3 },
+            label: { text: txt, color: 'white', fontWeight: '700', fontSize: '11px' } });
+          m.addListener('click', () => { iw.setContent(html); iw.open({ map, anchor: m }); }); return () => m.setMap(null); },
         recordar(){ map.addListener('idle', () => { const c = map.getCenter(); window._mapaVista = { prov: window._mapaProv, lat: c.lat(), lng: c.lng(), z: map.getZoom() }; }); },
         ir(lat, lng, z){ map.panTo({ lat, lng }); map.setZoom(z || 15); },
         yo(lat, lng, prec){
@@ -4417,6 +4422,7 @@ async function renderMapas(){
       circulo(lat, lng, radio, col, html, nombre){ L.circle([lat, lng], { radius: radio, color: col, weight: 1.5, fillColor: col, fillOpacity: 0.2 }).addTo(map).bindPopup(html).bindTooltip(nombre); },
       poligono(pts, col, html, nombre, c, op){ op = op || {}; L.polygon(pts, { color: col, weight: op.grueso ? 3 : 1.5, fillColor: col, fillOpacity: op.grueso ? 0.22 : 0.28 }).addTo(map).bindPopup(html).bindTooltip(nombre, op.siempre ? { permanent: true, direction: 'center' } : {}); },
       alTocar(fn){ map.on('click', ev => fn(ev.latlng.lat, ev.latlng.lng)); },
+      vivo(lat, lng, txt, col, html){ const m = L.marker([lat, lng], { zIndexOffset: 1000, icon: L.divIcon({ className:'', html:`<div style="width:30px;height:30px;border-radius:50%;background:${col};color:white;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:3px solid white;box-shadow:0 1px 4px rgba(0,0,0,.4)">${txt}</div>` }) }).addTo(map).bindPopup(html); return () => map.removeLayer(m); },
       recordar(){ map.on('moveend', () => { const c = map.getCenter(); window._mapaVista = { prov: window._mapaProv, lat: c.lat, lng: c.lng, z: map.getZoom() }; }); },
       ir(lat, lng, z){ map.setView([lat, lng], z || 15); },
       yo(lat, lng, prec){ if(this._yo) map.removeLayer(this._yo); this._yo = L.circleMarker([lat, lng], { radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).addTo(map); },
@@ -4425,6 +4431,25 @@ async function renderMapas(){
   })();
   window._mapaM = M;
   M.alTocar((lat, lng) => { if(window._mapaTocar) window._mapaTocar(lat, lng); });
+  // Asesoras en vivo (admin y jefas): última ubicación que mandó la app de cada una
+  clearInterval(window._vivoTimer);
+  if(['admin','jefa_ventas'].includes((window.usuarioActual||{}).rol) && window._mapaVivo !== false){
+    let quitar = [];
+    const pintarVivo = async () => {
+      if(!document.getElementById('mapa-div') || window._mapaM !== M){ clearInterval(window._vivoTimer); return; }
+      try{
+        const r = await fetch('/api/ubicacion/en-vivo', { cache:'no-store' }); const d2 = await r.json(); if(!d2.ok) return;
+        quitar.forEach(f => f()); quitar = [];
+        d2.asesoras.forEach(a => {
+          const min = Math.round((Date.now() - new Date(a.at).getTime()) / 60000);
+          const col = min <= 10 ? '#2563eb' : (min <= 60 ? '#f59e0b' : '#9ca3af');
+          const ini = String(a.nombre||'').split(/[\s,]+/).filter(Boolean).slice(0,2).map(x => x[0]).join('').toUpperCase();
+          quitar.push(M.vivo(a.lat, a.lng, ini, col, `<div style="font-size:12px"><b>${e(String(a.nombre||'').split(',')[0])}</b><br>${min < 1 ? 'ahora' : 'hace ' + (min < 60 ? min + ' min' : Math.round(min/60) + ' h')}${a.precision_m ? ' · ±' + a.precision_m + ' m' : ''}</div>`));
+        });
+      }catch(err){}
+    };
+    pintarVivo(); window._vivoTimer = setInterval(pintarVivo, 60000);
+  }
 
   if(window._mapaZonasVer) zonasR.forEach(z => {
     M.poligono(z.poly, z.col, `<div style="font-size:12px;line-height:1.5"><b>${e(z.nombre)}</b> · ${e(zCiudad)}<br>${z.areaKm2} km² · ${z.sectores.length} sectores<br><span style="font-size:11px;color:#6b7280">${z.sectores.map(e).join(', ')}</span></div>`, z.nombre, z.centro, { siempre: true, grueso: true });
@@ -4457,6 +4482,7 @@ async function renderMapas(){
     navigator.geolocation.getCurrentPosition(pos => {
       window._mapaYo = { lat: pos.coords.latitude, lng: pos.coords.longitude, prec: pos.coords.accuracy, t: Date.now() };
       M.ir(window._mapaYo.lat, window._mapaYo.lng, 16); M.yo(window._mapaYo.lat, window._mapaYo.lng, window._mapaYo.prec);
+      if(window._vivoArrancar) window._vivoArrancar();
     }, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
   }
   // Al cambiar de botón (Sectores / Asesoras / Zonas, Clientas…) el mapa se queda donde
@@ -4478,6 +4504,7 @@ async function renderMapas(){
 function mapaCentrarEnMi(){
   if(!navigator.geolocation) return alert('Este dispositivo no permite leer la ubicación.');
   navigator.geolocation.getCurrentPosition(pos => {
+    if(window._vivoArrancar) window._vivoArrancar();
     window._mapaYo = { lat: pos.coords.latitude, lng: pos.coords.longitude, prec: pos.coords.accuracy, t: Date.now() };
     if(window._mapaM){ window._mapaM.ir(window._mapaYo.lat, window._mapaYo.lng, 16); window._mapaM.yo(window._mapaYo.lat, window._mapaYo.lng, window._mapaYo.prec); }
   }, err => alert('No se pudo leer la ubicación (' + (err.message || 'permiso negado') + '). Activa la ubicación del navegador.'), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
@@ -4660,6 +4687,8 @@ async function renderRutas(){
   try{ const r = await fetch('/api/rutas/propuesta?' + qs); d = await r.json(); if(!d.ok) throw new Error(d.error || 'error'); }
   catch(err){ cont.innerHTML = '<div class="card" style="color:#dc2626">No se pudo armar la ruta: ' + e(err.message) + '</div>'; return; }
   window._rutaData = d;
+  // Marca visitas: la propia asesora en su ruta, o admin / jefa
+  const puedeMarcar = rol === 'asesora' ? true : ['admin','jefa_ventas'].includes(rol);
   const DN = ['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'];
   const fTxt = f => { const x = new Date(f + 'T12:00:00'); return DN[x.getDay()] + ' ' + x.getDate() + '/' + (x.getMonth()+1); };
   const cambiarDia = k => { const x = new Date(window._rutaFecha + 'T12:00:00'); do { x.setDate(x.getDate() + k); } while(x.getDay() === 0 || x.getDay() === 6); window._rutaFecha = isoL(x); renderRutas(); };
@@ -4700,17 +4729,18 @@ async function renderRutas(){
     <div style="display:grid;grid-template-columns:${movil ? '1fr' : 'minmax(280px,380px) 1fr'};gap:10px">
       <div class="card" style="padding:0">
         <div style="padding:10px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-          <b style="font-size:13px">${d.paradas.length} visitas</b>
+          <b style="font-size:13px">${d.paradas.length} visitas${d.visitadas ? ' · <span style="color:#15803d">' + d.visitadas + ' hechas</span>' : ''}</b>
           ${links.map((l, i) => `<a href="${l}" target="_blank" style="padding:6px 11px;border-radius:8px;background:#2563eb;color:white;font-size:12px;text-decoration:none;font-weight:600"><i class="ti ti-brand-google-maps" style="margin-right:4px"></i>Abrir en Google Maps${links.length > 1 ? ' (' + (i+1) + ')' : ''}</a>`).join('')}
           <button onclick="rutaAPlanificacion(this)" style="padding:6px 11px;border-radius:8px;border:1px solid #15803d;background:white;color:#15803d;font-size:12px;font-weight:600;cursor:pointer"><i class="ti ti-calendar-plus" style="margin-right:4px"></i>Pasar a la planificación</button>
         </div>
         ${d.paradas.map((p, i) => {
           const comida = i > 0 && d.paradas[i-1].hasta <= '13:00' && p.hora >= '14:00';
           return (comida ? '<div style="padding:6px 14px;background:#fafaf9;font-size:11px;color:var(--muted);border-top:0.5px solid var(--border)">🍽 Almuerzo 13:00 – 14:00</div>' : '') + `
-          <div style="display:flex;gap:10px;padding:9px 14px;border-top:0.5px solid var(--border);align-items:flex-start">
-            <div style="width:24px;height:24px;border-radius:50%;background:var(--brown);color:white;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0">${p.orden}</div>
+          <div style="display:flex;gap:10px;padding:9px 14px;border-top:0.5px solid var(--border);align-items:flex-start;background:${p.visitado_at ? '#f0fdf4' : 'white'}">
+            <div style="width:24px;height:24px;border-radius:50%;background:${p.visitado_at ? '#16a34a' : 'var(--brown)'};color:white;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0">${p.visitado_at ? '✓' : p.orden}</div>
             <div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600">${e(p.cliente_nombre || p.titulo)}</div>
-              <div style="font-size:11px;color:var(--muted)">${e(p.sector)}${p.cliente_id ? '' : ' · <span style="color:#b45309">sin conectar a Mercately</span>'}${p.km ? ' · ' + p.km + ' km' : ''}</div></div>
+              <div style="font-size:11px;color:var(--muted)">${e(p.sector)}${p.cliente_id ? '' : ' · <span style="color:#b45309">sin conectar a Mercately</span>'}${p.km ? ' · ' + p.km + ' km' : ''}</div>
+              ${puedeMarcar ? `<button onclick="rutaMarcar(${i}, this)" style="margin-top:5px;padding:4px 10px;border-radius:7px;font-size:11px;font-weight:600;cursor:pointer;border:1px solid ${p.visitado_at ? '#bbf7d0' : '#16a34a'};background:${p.visitado_at ? 'white' : '#16a34a'};color:${p.visitado_at ? '#15803d' : 'white'}">${p.visitado_at ? '✓ Visitada ' + rutaHora(p.visitado_at) + ' · desmarcar' : 'Marcar visita'}</button>` : (p.visitado_at ? `<div style="margin-top:4px;font-size:11px;color:#15803d;font-weight:600">✓ Visitada a las ${rutaHora(p.visitado_at)}</div>` : '')}</div>
             <div style="text-align:right;font-size:12px;font-weight:700;white-space:nowrap">${p.hora}<div style="font-size:10px;color:var(--muted);font-weight:400">hasta ${p.hasta}</div></div>
           </div>`; }).join('')}
       </div>
@@ -4728,19 +4758,74 @@ async function rutaPintarMapa(d){
       const map = new google.maps.Map(div, { mapTypeControl:false, streetViewControl:false, clickableIcons:false, gestureHandling:'greedy' });
       const bb = new google.maps.LatLngBounds();
       new google.maps.Polyline({ path: pts.map(p => ({ lat:p[0], lng:p[1] })), map, strokeColor:'#A0684A', strokeOpacity:0.8, strokeWeight:3 });
+      const iw = new google.maps.InfoWindow();
       d.paradas.forEach(p => { bb.extend({ lat:p.lat, lng:p.lng });
-        new google.maps.Marker({ position:{ lat:p.lat, lng:p.lng }, map, label:{ text:String(p.orden), color:'white', fontWeight:'700', fontSize:'12px' }, title: (p.cliente_nombre || p.titulo) + ' · ' + p.hora }); });
+        const mk = new google.maps.Marker({ position:{ lat:p.lat, lng:p.lng }, map, zIndex: p.visitado_at ? 5 : 10,
+          icon: { path: google.maps.SymbolPath.CIRCLE, scale: 13, fillColor: p.visitado_at ? '#16a34a' : '#A0684A', fillOpacity: 1, strokeColor: 'white', strokeWeight: 2 },
+          label:{ text: p.visitado_at ? '✓' : String(p.orden), color:'white', fontWeight:'700', fontSize:'12px' } });
+        mk.addListener('click', () => { iw.setContent(rutaGlobo(p)); iw.open({ map, anchor: mk }); }); });
       map.fitBounds(bb, 40);
     } else {
       if(!document.querySelector('link[href*="leaflet"]')){ const l = document.createElement('link'); l.rel='stylesheet'; l.href='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l); }
       await _cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js');
       const map = L.map(div); L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom:19, attribution:'Tiles © Esri' }).addTo(map);
       L.polyline(pts, { color:'#A0684A', weight:3 }).addTo(map);
-      d.paradas.forEach(p => L.marker([p.lat, p.lng], { icon: L.divIcon({ className:'', html:`<div style="width:24px;height:24px;border-radius:50%;background:#A0684A;color:white;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid white">${p.orden}</div>` }) }).addTo(map).bindPopup((p.cliente_nombre || p.titulo) + ' · ' + p.hora));
+      d.paradas.forEach(p => L.marker([p.lat, p.lng], { icon: L.divIcon({ className:'', html:`<div style="width:24px;height:24px;border-radius:50%;background:${p.visitado_at ? '#16a34a' : '#A0684A'};color:white;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid white">${p.visitado_at ? '✓' : p.orden}</div>` }) }).addTo(map).bindPopup(rutaGlobo(p)));
       map.fitBounds(pts, { padding:[30,30] });
     }
   }catch(err){ div.innerHTML = '<div style="padding:20px;color:#dc2626;font-size:12px">No se pudo cargar el mapa.</div>'; }
 }
+function rutaHora(t){ try{ return new Date(t).toLocaleTimeString('es-EC', { timeZone:'America/Guayaquil', hour:'2-digit', minute:'2-digit' }); }catch(e){ return ''; } }
+function rutaGlobo(p){
+  const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  return `<div style="font-size:12px;line-height:1.5;min-width:170px"><b>${p.orden}. ${e(p.cliente_nombre || p.titulo)}</b><br>${e(p.sector)}<br>`
+    + (p.visitado_at ? `<span style="color:#15803d;font-weight:700">✓ Visitada a las ${rutaHora(p.visitado_at)}</span>` : `<span style="color:#6b7280">Pendiente · planificada ${p.hora}</span>`) + '</div>';
+}
+// Marcar / desmarcar la visita de una parada (guarda la hora y, si se puede, el GPS)
+async function rutaMarcar(i, btn){
+  const d = window._rutaData; const p = d && d.paradas[i]; if(!p) return;
+  const desmarcar = !!p.visitado_at;
+  if(desmarcar && !confirm('¿Quitar la marca de visita de ' + (p.cliente_nombre || p.titulo) + '?')) return;
+  btn.disabled = true; btn.textContent = 'Guardando…';
+  const pos = desmarcar ? null : await new Promise(ok => {
+    if(!navigator.geolocation) return ok(null);
+    navigator.geolocation.getCurrentPosition(x => ok(x.coords), () => ok(null), { enableHighAccuracy:true, timeout:6000, maximumAge:60000 }); });
+  try{
+    const r = await fetch('/api/rutas/visita', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+      asesora: d.asesora, fecha: d.fecha, pin_id: p.id, cliente_id: p.cliente_id, titulo: p.cliente_nombre || p.titulo, sector: p.sector, ciudad: p.ciudad,
+      lat: pos ? pos.latitude : null, lng: pos ? pos.longitude : null, desmarcar }) });
+    const j = await r.json(); if(!j.ok) throw new Error(j.error || 'error');
+    renderRutas();
+  }catch(err){ alert('No se pudo guardar: ' + err.message); btn.disabled = false; }
+}
+
+// ─── UBICACIÓN EN VIVO ─────────────────────────────────────────────────────────
+// Mientras la asesora tiene la app abierta (lunes a viernes, 7:00–20:00) su celular manda
+// la ubicación cada 2 minutos o al moverse más de 100 m. Solo funciona con la app
+// abierta: un navegador no puede enviar la ubicación con la app cerrada.
+function iniciarUbicacionVivo(){
+  const u = window.usuarioActual || {};
+  if(!['asesora','jefa_ventas'].includes(u.rol) || !navigator.geolocation || window._vivoWatch) return;
+  const arrancar = () => {
+    if(window._vivoWatch) return;
+    let ult = null;
+    window._vivoWatch = navigator.geolocation.watchPosition(pos => {
+      const h = new Date(), hh = h.getHours();
+      if(h.getDay() === 0 || h.getDay() === 6 || hh < 7 || hh >= 20) return;
+      const c = pos.coords; window._mapaYo = { lat: c.latitude, lng: c.longitude, prec: c.accuracy, t: Date.now() };
+      const movio = ult ? Math.hypot((c.latitude - ult.lat) * 111000, (c.longitude - ult.lng) * 111000) : Infinity;
+      if(ult && Date.now() - ult.t < 120000 && movio < 100) return;
+      ult = { lat: c.latitude, lng: c.longitude, t: Date.now() };
+      fetch('/api/ubicacion', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ lat: c.latitude, lng: c.longitude, precision: c.accuracy }) }).catch(() => {});
+    }, () => {}, { enableHighAccuracy: true, maximumAge: 60000, timeout: 30000 });
+  };
+  // Si ya dio permiso antes, arranca sin preguntar; si no, arranca cuando lo dé en Mapas/Rutas
+  if(navigator.permissions && navigator.permissions.query){
+    navigator.permissions.query({ name: 'geolocation' }).then(st => { if(st.state === 'granted') arrancar(); st.onchange = () => { if(st.state === 'granted') arrancar(); }; }).catch(() => {});
+  }
+  window._vivoArrancar = arrancar;
+}
+
 // Copia las paradas del día a la Planificación semanal de la asesora (sin borrar lo que ya hay)
 async function rutaAPlanificacion(btn){
   const d = window._rutaData; if(!d || !d.paradas.length) return;
@@ -11765,6 +11850,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
   window.usuarioActual = usuarioActual;
   cargarData();
+  setTimeout(() => { try{ iniciarUbicacionVivo(); }catch(e){} }, 4000);
   setTimeout(actualizarBadgesSidebar, 3000);
   // Botón refresh solo en móvil
   const btnRef = document.getElementById('btn-refresh-mobile');
