@@ -2609,7 +2609,7 @@ function comprasAnioPorPersona(){
   return mapa;
 }
 function calificacionCliente(ctfId){
-  if (!ctfId) return { compras_anio: null, calificacion: null };
+  if (!ctfId) return { compras_anio: 0, calificacion: 0 };   // clienta sin ficha en Contifico: nunca compró
   const t = comprasAnioPorPersona()[ctfId] || 0;
   return { compras_anio: Math.round(t * 100) / 100, calificacion: _comprasAnio.estrellas[ctfId] || 0 };
 }
@@ -12595,7 +12595,7 @@ function metricasImportacion(r){
       const lug = await pool.query(`SELECT asesora, ciudad, sector FROM asesor_lugares WHERE provincia = $1`, [provincia]);
       const porSector = {};
       lug.rows.forEach(l => { if (!l.sector) return; const k = l.ciudad + '|' + l.sector; (porSector[k] = porSector[k] || []).push(l.asesora); });
-      const pines = r.rows.map(x => { const { ctf_id, ...resto } = x; return { ...resto, ...calificacionCliente(ctf_id), asesora_sector: x.sector ? (porSector[x.ciudad + '|' + x.sector] || []) : [] }; });
+      const pines = r.rows.map(x => { const { ctf_id, ...resto } = x; return { ...resto, ...(x.cliente_id ? calificacionCliente(ctf_id) : { compras_anio: null, calificacion: null }), asesora_sector: x.sector ? (porSector[x.ciudad + '|' + x.sector] || []) : [] }; });
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, provincia, pines, sectores_asignados: porSector, todo: alc.todo }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }

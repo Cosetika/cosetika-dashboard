@@ -894,7 +894,7 @@ function califBadge(p){
   const n = p.calificacion, anio = new Date().getFullYear();
   const monto = (p.compras_anio || 0).toLocaleString('es-EC', { style:'currency', currency:'USD', maximumFractionDigits:0 });
   const tip = n ? `Compró ${monto} en ${anio} (sin IVA)` : `Sin compras en ${anio}`;
-  return `<span title="${tip}" style="margin-left:5px;font-size:12px;letter-spacing:1px;white-space:nowrap"><span style="color:#f59e0b">${'★'.repeat(n)}</span><span style="color:#d1d5db">${'★'.repeat(5 - n)}</span></span>`;
+  return `<span title="${tip}" style="margin-left:5px;font-size:12px;letter-spacing:1px;white-space:nowrap"><span style="color:#facc15;text-shadow:0 0 1px #a16207">${'★'.repeat(n)}</span><span style="color:#d1d5db">${'★'.repeat(5 - n)}</span></span>`;
 }
 
 // ─── DOCUMENTOS → VACACIONES ───────────────────────────────────────────────
