@@ -4982,7 +4982,7 @@ function rutaHora(t){ try{ return new Date(t).toLocaleTimeString('es-EC', { time
 function rutaGlobo(p){
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
   return `<div style="font-size:12px;line-height:1.5;min-width:170px"><b>${p.orden}. ${e(p.cliente_nombre || p.titulo)}</b><br>${e(p.sector)}<br>`
-    + (p.visitado_at ? `<span style="color:#15803d;font-weight:700">✓ Visitada a las ${rutaHora(p.visitado_at)}</span>` : `<span style="color:#6b7280">Pendiente · planificada ${p.hora}</span>`) + '</div>';
+    + (p.visitado_at ? `<span style="color:#15803d;font-weight:700">✓ Visitada a las ${rutaHora(p.visitado_at)}</span>${p.visita_dist_m != null ? `<br><span style="color:#6b7280">marcada a ${p.visita_dist_m} m del pin</span>` : ''}` : `<span style="color:#6b7280">Pendiente · planificada ${p.hora}</span>`) + '</div>';
 }
 // Marcar / desmarcar la visita de una parada (guarda la hora y, si se puede, el GPS)
 async function rutaMarcar(i, btn){
@@ -4992,14 +4992,14 @@ async function rutaMarcar(i, btn){
   btn.disabled = true; btn.textContent = 'Guardando…';
   const pos = desmarcar ? null : await new Promise(ok => {
     if(!navigator.geolocation) return ok(null);
-    navigator.geolocation.getCurrentPosition(x => ok(x.coords), () => ok(null), { enableHighAccuracy:true, timeout:6000, maximumAge:60000 }); });
+    navigator.geolocation.getCurrentPosition(x => ok(x.coords), () => ok(null), { enableHighAccuracy:true, timeout:15000, maximumAge:0 }); });
   try{
     const r = await fetch('/api/rutas/visita', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
       asesora: d.asesora, fecha: d.fecha, pin_id: p.id, cliente_id: p.cliente_id, titulo: p.cliente_nombre || p.titulo, sector: p.sector, ciudad: p.ciudad,
-      lat: pos ? pos.latitude : null, lng: pos ? pos.longitude : null, desmarcar }) });
+      lat: pos ? pos.latitude : null, lng: pos ? pos.longitude : null, precision: pos ? pos.accuracy : null, desmarcar }) });
     const j = await r.json(); if(!j.ok) throw new Error(j.error || 'error');
     renderRutas();
-  }catch(err){ alert('No se pudo guardar: ' + err.message); btn.disabled = false; }
+  }catch(err){ alert(err.message); btn.disabled = false; btn.textContent = 'Marcar visita'; }
 }
 
 // ─── UBICACIÓN EN VIVO ─────────────────────────────────────────────────────────

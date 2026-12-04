@@ -4403,6 +4403,8 @@ async function initDB() {
         sector VARCHAR(160), ciudad VARCHAR(120), visitado_at TIMESTAMP DEFAULT NOW(), lat DOUBLE PRECISION, lng DOUBLE PRECISION,
         UNIQUE (asesora, fecha, pin_id)
       );
+      ALTER TABLE ruta_visitas ADD COLUMN IF NOT EXISTS dist_m INTEGER;
+      ALTER TABLE ruta_visitas ADD COLUMN IF NOT EXISTS precision_m INTEGER;
       -- Vacaciones del personal: quién es, desde cuándo trabaja y qué días se ha tomado
       CREATE TABLE IF NOT EXISTS vac_personal (
         id SERIAL PRIMARY KEY, nombre VARCHAR(200) NOT NULL, cargo VARCHAR(200), grupo VARCHAR(60),
@@ -13008,9 +13010,9 @@ function metricasImportacion(r){
   // Para días futuros se simula la semana: lo propuesto un día cuenta como visitado.
   // Marca en cada parada si ya se visitó (y a qué hora)
   async function rutaConVisitas(resp){
-    const r = await pool.query(`SELECT pin_id, visitado_at FROM ruta_visitas WHERE UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($1)) AND fecha = $2`, [resp.asesora, resp.fecha]);
-    const m = {}; r.rows.forEach(x => { m[x.pin_id] = x.visitado_at; });
-    (resp.paradas || []).forEach(p => { p.visitado_at = m[p.id] || null; });
+    const r = await pool.query(`SELECT pin_id, visitado_at, dist_m FROM ruta_visitas WHERE UPPER(unaccent_simple(asesora)) = UPPER(unaccent_simple($1)) AND fecha = $2`, [resp.asesora, resp.fecha]);
+    const m = {}; r.rows.forEach(x => { m[x.pin_id] = x; });
+    (resp.paradas || []).forEach(p => { p.visitado_at = m[p.id] ? m[p.id].visitado_at : null; p.visita_dist_m = m[p.id] ? m[p.id].dist_m : null; });
     resp.visitadas = (resp.paradas || []).filter(p => p.visitado_at).length;
     return resp;
   }
@@ -13024,10 +13026,28 @@ function metricasImportacion(r){
       if (!asesora || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) || !pin) throw new Error('Datos incompletos');
       if (b.desmarcar) await pool.query(`DELETE FROM ruta_visitas WHERE asesora=$1 AND fecha=$2 AND pin_id=$3`, [asesora, fecha, pin]);
       else {
-        await pool.query(`INSERT INTO ruta_visitas (asesora, fecha, pin_id, cliente_id, titulo, sector, ciudad, lat, lng) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-          ON CONFLICT (asesora, fecha, pin_id) DO UPDATE SET visitado_at = NOW(), lat = $8, lng = $9`,
+        // Solo se marca estando en el lugar: a máx. 150 m del pin, más el margen de error
+        // que reporta el GPS (hasta 100 m más). El administrador puede marcar desde donde sea.
+        const lat = parseFloat(b.lat), lng = parseFloat(b.lng), prec = Math.round(parseFloat(b.precision) || 0);
+        const esAdmin = (leerSesion(req) || {}).rol === 'admin';
+        let dist = null;
+        const pp = await pool.query('SELECT lat, lng FROM mapa_pines WHERE id=$1', [pin]);
+        const pl = pp.rows[0];
+        if (isFinite(lat) && isFinite(lng) && pl && pl.lat != null) {
+          const R = 6371000, rad = x => x * Math.PI / 180;
+          const a = Math.sin(rad(pl.lat - lat)/2)**2 + Math.cos(rad(lat))*Math.cos(rad(pl.lat))*Math.sin(rad(pl.lng - lng)/2)**2;
+          dist = Math.round(2 * R * Math.asin(Math.sqrt(a)));
+        }
+        if (!esAdmin) {
+          if (!isFinite(lat) || !isFinite(lng)) throw new Error('No se pudo leer tu ubicación. Activa la ubicación del celular para marcar la visita.');
+          if (prec > 200) throw new Error('La señal del GPS está muy imprecisa (±' + prec + ' m). Sal a un lugar abierto, espera unos segundos e intenta de nuevo.');
+          const permitido = 150 + Math.min(prec, 100);
+          if (dist != null && dist > permitido) throw new Error('Estás a ' + (dist >= 1000 ? (dist/1000).toFixed(1) + ' km' : dist + ' m') + ' de la clienta. Para marcar la visita tienes que estar a menos de ' + permitido + ' m.');
+        }
+        await pool.query(`INSERT INTO ruta_visitas (asesora, fecha, pin_id, cliente_id, titulo, sector, ciudad, lat, lng, dist_m, precision_m) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          ON CONFLICT (asesora, fecha, pin_id) DO UPDATE SET visitado_at = NOW(), lat = $8, lng = $9, dist_m = $10, precision_m = $11`,
           [asesora, fecha, pin, b.cliente_id || null, String(b.titulo||'').substring(0,300), String(b.sector||'').substring(0,160), String(b.ciudad||'').substring(0,120),
-           isFinite(parseFloat(b.lat)) ? parseFloat(b.lat) : null, isFinite(parseFloat(b.lng)) ? parseFloat(b.lng) : null]);
+           isFinite(lat) ? lat : null, isFinite(lng) ? lng : null, dist, prec || null]);
         // La primera visita del día en un sector cuenta como visita al sector (para su semáforo)
         if (b.sector) {
           const ya = await pool.query(`SELECT 1 FROM visitas WHERE lugar=$1 AND asesora=$2 AND fecha::date = $3::date LIMIT 1`, [b.sector, asesora, fecha]);
