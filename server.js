@@ -2588,6 +2588,31 @@ setTimeout(() => fusionarMesActualEnCache().catch(e => console.error(e)), 20 * 1
 // ─── DB ───────────────────────────────────────────────────────
 // ─── CACHÉ DE DATA EN MEMORIA (cargada desde PostgreSQL al arrancar) ─────────
 let DATA_CACHE = null;
+// Compras del año en curso por clienta de Contifico (sin IVA) y su calificación de 1 a 5
+// estrellas por ranking: entre las que compraron este año, el 20 % que más compra tiene 5,
+// el siguiente 20 % tiene 4, y así hasta 1. Sin compras este año = 0 estrellas.
+// Se recalcula solo cuando cambia DATA_CACHE.
+let _comprasAnio = { ref: null, anio: 0, mapa: {}, estrellas: {} };
+function comprasAnioPorPersona(){
+  const anio = new Date().getFullYear();
+  if (_comprasAnio.ref === DATA_CACHE && _comprasAnio.anio === anio) return _comprasAnio.mapa;
+  const mapa = {};
+  Object.values(DATA_CACHE || {}).forEach(lista => (Array.isArray(lista) ? lista : []).forEach(c => {
+    if (!c || !c.id) return;
+    const t = (c.marcas_anio || []).filter(m => m.anio === anio).reduce((s, m) => s + (+m.total || 0), 0);
+    mapa[c.id] = (mapa[c.id] || 0) + t;
+  }));
+  const compradoras = Object.entries(mapa).filter(([, t]) => t > 0).sort((a, b) => b[1] - a[1]);
+  const estrellas = {};
+  compradoras.forEach(([id], i) => { estrellas[id] = 5 - Math.floor(i * 5 / compradoras.length); });
+  _comprasAnio = { ref: DATA_CACHE, anio, mapa, estrellas };
+  return mapa;
+}
+function calificacionCliente(ctfId){
+  if (!ctfId) return { compras_anio: null, calificacion: null };
+  const t = comprasAnioPorPersona()[ctfId] || 0;
+  return { compras_anio: Math.round(t * 100) / 100, calificacion: _comprasAnio.estrellas[ctfId] || 0 };
+}
 let DATA_CACHE_TS = null;
 
 // ─── CACHÉ DE INVENTARIO (snapshot de bodega, subido manualmente por Fernando) ──
@@ -12136,7 +12161,7 @@ function metricasImportacion(r){
         COALESCE($1::jsonb ->> cat_key(ct.categoria), $2::jsonb ->> mc.agent_id, 'Sin asesora') AS asesora,
         CASE WHEN $1::jsonb ->> cat_key(ct.categoria) IS NOT NULL THEN 'contifico'
              WHEN $2::jsonb ->> mc.agent_id IS NOT NULL THEN 'mercately' END AS fuente_asesora,
-        (ct.id IS NOT NULL) AS en_contifico
+        (ct.id IS NOT NULL) AS en_contifico, ct.id AS ctf_id
       FROM mercately_clientes mc
       LEFT JOIN mcy_etiquetas et ON et.cliente_id = mc.id
       LEFT JOIN LATERAL (
@@ -12564,13 +12589,13 @@ function metricasImportacion(r){
       if (!alc.todo) { par.push(alc.nombre); extra = ` AND (UPPER(unaccent_simple(base.asesora)) = UPPER(unaccent_simple($4)) OR UPPER(unaccent_simple(p.creado_por)) = UPPER(unaccent_simple($4)))`; }
       const r = await pool.query(`${b.sql}
         SELECT p.id, p.titulo, p.nota, p.lat, p.lng, p.marca, p.lista, p.cliente_id, p.cliente_nombre, p.match_tipo, p.creado_por, p.geo_estado,
-               COALESCE(base.asesora, CASE WHEN p.cliente_id IS NULL THEN p.creado_por END) AS asesora_clienta, base.ciudad AS ciudad, base.sector AS sector
+               COALESCE(base.asesora, CASE WHEN p.cliente_id IS NULL THEN p.creado_por END) AS asesora_clienta, base.ciudad AS ciudad, base.sector AS sector, base.ctf_id
           FROM mapa_pines p LEFT JOIN base ON base.id = p.cliente_id
          WHERE p.provincia = $3 AND p.lat IS NOT NULL${extra}`, par);
       const lug = await pool.query(`SELECT asesora, ciudad, sector FROM asesor_lugares WHERE provincia = $1`, [provincia]);
       const porSector = {};
       lug.rows.forEach(l => { if (!l.sector) return; const k = l.ciudad + '|' + l.sector; (porSector[k] = porSector[k] || []).push(l.asesora); });
-      const pines = r.rows.map(x => ({ ...x, asesora_sector: x.sector ? (porSector[x.ciudad + '|' + x.sector] || []) : [] }));
+      const pines = r.rows.map(x => { const { ctf_id, ...resto } = x; return { ...resto, ...calificacionCliente(ctf_id), asesora_sector: x.sector ? (porSector[x.ciudad + '|' + x.sector] || []) : [] }; });
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({ ok:true, provincia, pines, sectores_asignados: porSector, todo: alc.todo }));
     } catch(e) { res.writeHead(500,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:false,error:e.message})); }
@@ -13014,6 +13039,16 @@ function metricasImportacion(r){
     const m = {}; r.rows.forEach(x => { m[x.pin_id] = x; });
     (resp.paradas || []).forEach(p => { p.visitado_at = m[p.id] ? m[p.id].visitado_at : null; p.visita_dist_m = m[p.id] ? m[p.id].dist_m : null; });
     resp.visitadas = (resp.paradas || []).filter(p => p.visitado_at).length;
+    // Calificación de cada clienta (compras del año / 1000)
+    const ids = (resp.paradas || []).map(p => p.cliente_id).filter(Boolean);
+    if (ids.length) {
+      try {
+        const b = await mcyBaseSQL();
+        const rc = await pool.query(`${b.sql} SELECT id, ctf_id FROM base WHERE id = ANY($3)`, b.params.concat([ids]));
+        const m2 = {}; rc.rows.forEach(x => { m2[x.id] = x.ctf_id; });
+        resp.paradas.forEach(p => Object.assign(p, p.cliente_id ? calificacionCliente(m2[p.cliente_id]) : { compras_anio: null, calificacion: null }));
+      } catch(e) { console.log('Calificación rutas:', e.message); }
+    }
     return resp;
   }
   // Marcar / desmarcar la visita de una parada. La asesora solo la suya.

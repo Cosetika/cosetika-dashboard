@@ -888,6 +888,15 @@ function setMod(mod){
 
 
 
+// Calificación de la clienta: 1 a 5 estrellas según su puesto en el ranking de compras del año
+function califBadge(p){
+  if(p.calificacion == null) return '';
+  const n = p.calificacion, anio = new Date().getFullYear();
+  const monto = (p.compras_anio || 0).toLocaleString('es-EC', { style:'currency', currency:'USD', maximumFractionDigits:0 });
+  const tip = n ? `Compró ${monto} en ${anio} (sin IVA)` : `Sin compras en ${anio}`;
+  return `<span title="${tip}" style="margin-left:5px;font-size:12px;letter-spacing:1px;white-space:nowrap"><span style="color:#f59e0b">${'★'.repeat(n)}</span><span style="color:#d1d5db">${'★'.repeat(5 - n)}</span></span>`;
+}
+
 // ─── DOCUMENTOS → VACACIONES ───────────────────────────────────────────────
 // Art. 69 Código del Trabajo: 15 días por cada año completo de trabajo; desde el 6.º año,
 // un día adicional por cada año que pase de cinco (máximo 15 adicionales).
@@ -4672,7 +4681,7 @@ async function renderMapas(){
     const col = p._sec ? p._sec._col : '#6b7280';
     M.punto(p.lat, p.lng, col, p.cliente_id ? 5.5 : 4,
       `<div style="font-size:12px;line-height:1.45;min-width:180px"><b>${e(p.titulo)}</b>${p.marca?' <span style="color:#7c3aed;font-size:10px;font-weight:700">'+e(p.marca)+'</span>':''}
-        ${p.cliente_nombre ? `<br>Clienta: <b>${e(p.cliente_nombre)}</b>` : '<br><span style="color:#9ca3af">Sin clienta emparejada</span>'}
+        ${p.cliente_nombre ? `<br>Clienta: <b>${e(p.cliente_nombre)}</b> ${califBadge(p)}${p.compras_anio != null ? `<br><span style="color:#6b7280">Compras ${new Date().getFullYear()}: <b>${(p.compras_anio||0).toLocaleString('es-EC',{style:'currency',currency:'USD',maximumFractionDigits:0})}</b></span>` : ''}` : '<br><span style="color:#9ca3af">Sin clienta emparejada</span>'}
         ${p.asesora_clienta ? `<br>Asesora de la clienta: ${e(corto(p.asesora_clienta))}` : ''}
         <br>Sector en el mapa: ${p._sec ? '<b>' + e(p._sec.sector || ('toda la ciudad de ' + p._sec.ciudad)) + '</b>' + ((p._sec.asesoras||[]).length ? ' → ' + e(p._sec.asesoras.map(corto).join(', ')) : '') : '<span style="color:#9ca3af">fuera de los sectores</span>'}
         ${p.nota ? `<br><span style="color:#6b7280;white-space:pre-line">${e(p.nota).substring(0,150)}</span>` : ''}
@@ -4941,7 +4950,7 @@ async function renderRutas(){
           return (comida ? '<div style="padding:6px 14px;background:#fafaf9;font-size:11px;color:var(--muted);border-top:0.5px solid var(--border)">🍽 Almuerzo 13:00 – 14:00</div>' : '') + `
           <div style="display:flex;gap:10px;padding:9px 14px;border-top:0.5px solid var(--border);align-items:flex-start;background:${p.visitado_at ? '#f0fdf4' : 'white'}">
             <div style="width:24px;height:24px;border-radius:50%;background:${p.visitado_at ? '#16a34a' : 'var(--brown)'};color:white;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0">${p.visitado_at ? '✓' : p.orden}</div>
-            <div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600">${e(p.cliente_nombre || p.titulo)}</div>
+            <div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600">${e(p.cliente_nombre || p.titulo)}${califBadge(p)}</div>
               <div style="font-size:11px;color:var(--muted)">${e(p.sector)}${p.cliente_id ? '' : ' · <span style="color:#b45309">sin conectar a Mercately</span>'}${p.km ? ' · ' + p.km + ' km' : ''}</div>
               ${puedeMarcar ? `<button onclick="rutaMarcar(${i}, this)" style="margin-top:5px;padding:4px 10px;border-radius:7px;font-size:11px;font-weight:600;cursor:pointer;border:1px solid ${p.visitado_at ? '#bbf7d0' : '#16a34a'};background:${p.visitado_at ? 'white' : '#16a34a'};color:${p.visitado_at ? '#15803d' : 'white'}">${p.visitado_at ? '✓ Visitada ' + rutaHora(p.visitado_at) + ' · desmarcar' : 'Marcar visita'}</button>` : (p.visitado_at ? `<div style="margin-top:4px;font-size:11px;color:#15803d;font-weight:600">✓ Visitada a las ${rutaHora(p.visitado_at)}</div>` : '')}</div>
             <div style="text-align:right;font-size:12px;font-weight:700;white-space:nowrap">${p.hora}<div style="font-size:10px;color:var(--muted);font-weight:400">hasta ${p.hasta}</div></div>
@@ -4981,7 +4990,7 @@ async function rutaPintarMapa(d){
 function rutaHora(t){ try{ return new Date(t).toLocaleTimeString('es-EC', { timeZone:'America/Guayaquil', hour:'2-digit', minute:'2-digit' }); }catch(e){ return ''; } }
 function rutaGlobo(p){
   const e = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
-  return `<div style="font-size:12px;line-height:1.5;min-width:170px"><b>${p.orden}. ${e(p.cliente_nombre || p.titulo)}</b><br>${e(p.sector)}<br>`
+  return `<div style="font-size:12px;line-height:1.5;min-width:170px"><b>${p.orden}. ${e(p.cliente_nombre || p.titulo)}</b>${califBadge(p)}<br>${e(p.sector)}<br>`
     + (p.visitado_at ? `<span style="color:#15803d;font-weight:700">✓ Visitada a las ${rutaHora(p.visitado_at)}</span>${p.visita_dist_m != null ? `<br><span style="color:#6b7280">marcada a ${p.visita_dist_m} m del pin</span>` : ''}` : `<span style="color:#6b7280">Pendiente · planificada ${p.hora}</span>`) + '</div>';
 }
 // Marcar / desmarcar la visita de una parada (guarda la hora y, si se puede, el GPS)
